@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import SplashScreen from "./SplashScreen";
+// Role home pages, shared with RouteGuard. Adjust the path to where roleHome.js is.
+import { ROLE_HOME, normalizeRole } from "../utils/roleHome";
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -25,59 +27,12 @@ export default function LoginPage() {
 
       const user = response.data.user;
 
-      // normalize role
-      const roleNorm = String(user?.role || "")
-        .toLowerCase()
-        .trim()
-        .replace(/[\s_-]/g, "");
+      const roleNorm = normalizeRole(user?.role);
 
       localStorage.setItem("token", response.data.token);
       localStorage.setItem("user", JSON.stringify(user));
 
-      console.log("User role raw:", user?.role, "normalized:", roleNorm);
-
-      if (roleNorm === "lineleader") 
-      {
-        navigate("/lineleader", { replace: true });
-      } else if (roleNorm === "supervisor") {
-        navigate("/admin", { replace: true });
-      } else if (user.role === 'soporte_it') {
-        navigate('/line-tv', { replace: true }); // Redirect soporte_it to LineTvDashboard
-      } else if(roleNorm === "engineer") {
-        navigate("/planner", { replace: true });
-      }else if(roleNorm === "skyrina") {
-        navigate("/skyrina", { replace: true });
-      }else if(roleNorm === "planner") {
-        navigate("/advanced-planning", { replace: true });
-      }else if(roleNorm === "master") {
-        navigate("/overview", { replace: true });
-      }else if(roleNorm === "qualityinspector") {
-        navigate("/quality-inspector", { replace: true });
-      }else if(roleNorm === "merchant") {
-        navigate("/merchant-dashboard", { replace: true });
-      } else if(roleNorm === "admin") {
-        navigate("/it-control", { replace: true });
-      }else if(roleNorm === "corte") {
-        navigate("/cutting", { replace: true });
-      }else if(roleNorm === "corte") {
-        navigate("/cutting", { replace: true });
-      }
-      else if(roleNorm === "finishedwarehouse") {
-        navigate("/fws", { replace: true });
-      }else if(roleNorm === "qualityhead") {
-        navigate("/quality-head", { replace: true });
-
-      }else if(roleNorm === "supermarcado") {
-        navigate("/supermarket-plan", { replace: true });
-      }else if(roleNorm === "verificador") {
-        navigate("/verificador", { replace: true });
-      }else if(roleNorm === "fabricwarehouse") {
-        navigate("/fabric-warehouse", { replace: true });
-      }
-      else {
-        navigate("/", { replace: true });
-      }
-
+      navigate(ROLE_HOME[roleNorm] || "/", { replace: true });
     } catch (err) {
       if (err.response && err.response.data) {
         setError(err.response.data.error || "Error al iniciar sesión");
@@ -88,7 +43,7 @@ export default function LoginPage() {
       } else {
         setError("Error de red. Intente nuevamente.");
       }
-      console.error("Login error:", err);
+      // No registrar `err`: err.config.data contiene usuario y contraseña en texto plano.
     } finally {
       setLoading(false);
     }

@@ -110,7 +110,6 @@ export default function NavFactoryDirector() {
 
   const menu = [
     { name: "Production Monitor", path: "/overview" },
-    { name: "Actual Efficiency", path: "/actual-efficiency", badge: "reasons" },
     { name: "Plan Analytics", path: "/planner-analytics", badge: "eff" },
     { name: "Quality Monitor", path: "/quality-monitor" },
     { name: "Mechanics", path: "/mecanics" },

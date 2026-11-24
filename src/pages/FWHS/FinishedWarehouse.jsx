@@ -10,6 +10,7 @@ import FinishedWarehouseDashboard from "../../components/FWH/Finishedwarehouseda
 // import FinishedInventory from "./FinishedInventory";
 import FinishedWarehouseScan from "../../components/FWH/FinishedWarehouseScan";
 import FinishedWarehouseInventory from "../../components/FWH/FinishedWarehouseInventory";
+import FinishedWarehouseBanda from "../../components/FWH/FinishedWarehouseBanda";
 
 export default function FinishedWarehouse() {
   const [tab, setTab] = useState("pre-empaque");
@@ -25,6 +26,8 @@ export default function FinishedWarehouse() {
       )}
 
       {tab === "escaneo"    && <FinishedWarehouseScan onNavigate={setTab} />}  
+
+       {tab === "banda"      && <FinishedWarehouseBanda onNavigate={setTab} />}
 
       {tab === "inventario" && (
         <FinishedWarehouseInventory active={tab} onNavigate={setTab} />

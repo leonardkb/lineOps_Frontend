@@ -37,9 +37,13 @@ import BillOfMaterialsPage from "./pages/merchant/Billofmaterialspage";
 import StyleOrderWizard from "./components/merchant/StyleOrderWizard";
 import ITControlPanel from "./components/IT/ITControlPanel";
 import VerificadorSection from "./components/verificador/VerificadorSection";
+import RouteGuard from "./components/RouteGuard";
+import UpdateBanner from "./components/UpdateBanner";
+
 export default function App() {
   return (
     <Router>
+      <RouteGuard>
       <Routes>
         <Route path="/planner" element={<PlannerPage />} />                    {/*planner route */}
         <Route path="/line_info" element={<LineInfo />} />                     {/*line info route */}
@@ -85,6 +89,8 @@ export default function App() {
         <Route path="/it-control" element={<ITControlPanel />} /> {/* IT control route */}
         <Route path="/corte/ticket" element={<TicketCard />} />
       </Routes>
+      </RouteGuard>
+      <UpdateBanner />
     </Router>
   );
 }

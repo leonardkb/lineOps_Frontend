@@ -9,6 +9,7 @@
 //   <FinishedWarehouseNav active={tab} onNavigate={setTab}>
 //     {tab === "dashboard"   && <FinishedWarehouseDashboard onNavigate={setTab} />}
 //     {tab === "escaneo"     && <FinishedWarehouseScan onNavigate={setTab} />}
+//     {tab === "banda"       && <FinishedWarehouseBanda />}
 //     {tab === "inventario"  && <FinishedWarehouseInventory onNavigate={setTab} />}
 //   </FinishedWarehouseNav>
 //
@@ -19,7 +20,7 @@
 // right of the fixed sidebar with a padding on <body>.
 import { useState, useEffect, useCallback, useRef, Children } from "react";
 import {
-  Warehouse, LayoutDashboard, ScanLine, ClipboardList, Boxes, LogOut,
+  Warehouse, LayoutDashboard, ScanLine, ClipboardList, Boxes, LogOut, Cpu,
   PanelLeftClose, PanelLeftOpen, Menu, X, ChevronRight, Search,
 } from "lucide-react";
 import { api, cx, ConfirmProvider, ShellCtx, setPendingSearch } from "./finishedShared";
@@ -30,6 +31,7 @@ export const WAREHOUSE_NAV_SECTIONS = [
     items: [
       { key: "dashboard",  label: "Dashboard",  icon: LayoutDashboard },
       { key: "escaneo",    label: "Escaneo",    icon: ScanLine, badge: "pendingTickets", tone: "amber" },
+      { key: "banda",      label: "Banda",      icon: Cpu },
       
     ],
   },
