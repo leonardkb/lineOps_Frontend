@@ -17,13 +17,17 @@
 //   division, opens its detail and marks it as the scanner's target.
 //   onSpotClick (optional) is told which spot was clicked, so the scanner can
 //   take it as the spot without scanning its label.
+// • «Mover rollos» in the container detail: tick rolls and send them to another
+//   container (onChanged reloads the page data afterwards).
+// • readOnly (CEO analytics): look only — no scan, edit or move buttons.
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import {
   Search, X, ScanLine, Pencil, ChevronLeft, Clock, Container, MapPin, History,
-  PackageOpen, Layers, Boxes,
+  PackageOpen, Layers, Boxes, ArrowLeftRight, Check,
 } from "lucide-react";
 import {
-  api, num, cx, Card, Button, StatusBadge, DaysCell, fmtDateTime, useRollDrawer,
+  api, post, num, cx, Card, Button, StatusBadge, DaysCell, fmtDateTime, useRollDrawer,
+  LocationPicker, useToast, notifyChange,
 } from "./fabricShared";
 
 const DIV_KEY = "fabricYardDivision";
@@ -115,7 +119,7 @@ function useViewport() {
 export default function FabricYardMap({
   divisions = [], unplaced = [], agingDays = 30, version = 0,
   onScanHere = () => {}, onEditSpot = () => {}, onEditSpots = null,
-  highlight = null, onSpotClick = null,
+  highlight = null, onSpotClick = null, onChanged = () => {}, readOnly = false,
 }) {
   const [rootRef, height] = useFitHeight();
   const vp = useViewport();
@@ -211,7 +215,7 @@ export default function FabricYardMap({
   const st = current && current !== "lost" ? stats.get(String(current.id)) : null;
 
   return (
-    <div ref={rootRef} style={height ? { height } : undefined} className="flex flex-col gap-3 min-h-0">
+    <div ref={rootRef} style={height ? { height } : undefined} className="flex flex-col gap-3 min-h-0 min-w-0 max-w-full">
       {/* Toolbar */}
       <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-shrink-0">
         <YardSearch divisions={divisions} unplaced={unplaced} onPick={(r) => {
@@ -276,12 +280,14 @@ export default function FabricYardMap({
             <LostBoxes boxes={lost} sel={sel} onPick={(b) => choose({ kind: "box", id: b.id })} />
           ) : (
             <>
-              <div className="px-3 sm:px-4 py-2 sm:py-2.5 border-b border-slate-100 flex items-center gap-x-4 gap-y-1 flex-shrink-0 min-w-0">
+              <div className={cx("px-3 sm:px-4 py-2 sm:py-2.5 border-b border-slate-100 flex gap-x-4 gap-y-1 flex-shrink-0 min-w-0",
+                vp.desktop ? "items-center" : "flex-col")}>
                 <div className="font-semibold text-slate-900 flex-shrink-0">División {current.code}<span className="hidden sm:inline">{current.name && <span className="font-normal text-slate-500"> · {current.name}</span>}</span></div>
-                <div className="flex gap-x-3 text-xs text-slate-500 fab-tnum whitespace-nowrap overflow-x-auto no-scrollbar min-w-0">
+                <div className={cx("flex gap-x-3 gap-y-0.5 text-xs text-slate-500 fab-tnum min-w-0",
+                  vp.desktop ? "whitespace-nowrap overflow-x-auto no-scrollbar" : "flex-wrap")}>
                   <span>
                     {st.placed}/{st.spots} con contenedor
-                    {onEditSpots && (
+                    {onEditSpots && !readOnly && (
                       <button onClick={() => onEditSpots(current)} className="ml-1.5 text-indigo-600 hover:text-indigo-800 font-medium" title="Cambiar el número de lugares de la división">
                         · {st.spots} lugares
                       </button>
@@ -320,12 +326,15 @@ export default function FabricYardMap({
               {!vp.desktop && <div className="flex justify-center pt-2 flex-shrink-0"><span className="w-10 h-1 rounded-full bg-slate-300" /></div>}
               <ContainerPanel
                 target={target}
+                divisions={divisions}
+                onChanged={onChanged}
                 agingDays={agingDays}
                 version={version}
                 focusRollId={focusRollId}
                 onClose={close}
                 onScanHere={onScanHere}
                 onEditSpot={onEditSpot}
+                readOnly={readOnly}
               />
             </aside>
           </>
@@ -556,7 +565,7 @@ function YardSearch({ divisions, unplaced, onPick }) {
           if (e.key === "Enter" && items[active]) { e.preventDefault(); pick(items[active]); }
           if (e.key === "Escape") { setOpen(false); e.stopPropagation(); }
         }}
-        placeholder="Buscar contenedor o rollo…"
+        placeholder="F01, A01 o rollo…"
         className="w-full pl-9 pr-8 py-2 rounded-xl bg-white ring-1 ring-inset ring-slate-300 text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
         aria-label="Buscar contenedor, lugar o rollo"
       />
@@ -660,8 +669,11 @@ function slotColor(r, agingDays) {
   return (r.days_in_stock ?? 0) >= agingDays ? "bg-red-500" : "bg-emerald-500";
 }
 
-function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onScanHere, onEditSpot }) {
+const canMove = (r) => r.status === "in_stock" || r.status === "assigned";
+
+function ContainerPanel({ target, divisions = [], agingDays, version, focusRollId, onClose, onScanHere, onEditSpot, onChanged = () => {}, readOnly = false }) {
   const openRoll = useRollDrawer();
+  const toast = useToast();
   const spot = target.spot || null;
   const division = target.division || null;
   const boxId = spot?.box_id || target.box?.id || null;
@@ -673,9 +685,16 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
   const [group, setGroup] = useState(null);     // { type: "po"|"fabric", key }
   const [rollId, setRollId] = useState(null);
   const [q, setQ] = useState("");
+  const [picking, setPicking] = useState(false);       // «Mover rollos» mode
+  const [picked, setPicked] = useState(() => new Set());
+  const [dest, setDest] = useState(null);
+  const [moving, setMoving] = useState(false);
 
   const key = boxId ? `b${boxId}` : spot ? `s${spot.id}` : "none";
-  useEffect(() => { setTab("rolls"); setFilter("all"); setGroup(null); setRollId(null); setQ(""); }, [key]);
+  useEffect(() => {
+    setTab("rolls"); setFilter("all"); setGroup(null); setRollId(null); setQ("");
+    setPicking(false); setPicked(new Set()); setDest(null);
+  }, [key]);
   useEffect(() => {
     let alive = true;
     const path = boxId ? `/boxes/${boxId}/rolls?include=inspection` : spot && used(spot) > 0 ? `/locations/${spot.id}/rolls` : null;
@@ -724,6 +743,41 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
 
   const roll = rollId ? rolls.find((r) => String(r.id) === String(rollId)) : null;
 
+  // ---- move rolls to another container ----
+  const startPicking = (first = null) => {
+    setPicking(true); setTab("rolls"); setRollId(null); setDest(null);
+    setPicked(new Set(first ? [first.id] : []));
+  };
+  const stopPicking = () => { setPicking(false); setPicked(new Set()); setDest(null); };
+  const togglePick = (r) => {
+    if (!canMove(r)) return;
+    setPicked((p) => { const n = new Set(p); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; });
+  };
+  const movableShown = shown.filter(canMove);
+  const allShownPicked = movableShown.length > 0 && movableShown.every((r) => picked.has(r.id));
+  const pickAllShown = () => setPicked((p) => {
+    const n = new Set(p);
+    if (allShownPicked) movableShown.forEach((r) => n.delete(r.id)); else movableShown.forEach((r) => n.add(r.id));
+    return n;
+  });
+  // Every other container that is on a spot (the picker greys out full ones).
+  const destinations = useMemo(
+    () => divisions.map((d) => ({ ...d, locations: (d.locations || []).filter((l) => l.box_id && String(l.box_id) !== String(boxId)) })),
+    [divisions, boxId]
+  );
+  const moveRolls = async () => {
+    if (!picked.size || !dest) return;
+    setMoving(true);
+    try {
+      const d = await post("/rolls/assign-location", { ids: [...picked], boxId: dest });
+      toast({ kind: "ok", text: `${d.updated} rollo(s) movidos de ${code} a ${d.location.box_code} (${d.location.code}).` });
+      stopPicking();
+      notifyChange();
+      await onChanged();
+    } catch (e) { toast({ kind: "err", text: e.message }); }
+    finally { setMoving(false); }
+  };
+
   // Slot view: one square per roll, empty squares up to the capacity.
   const slots = cap && cap <= 200 ? Math.max(cap, usedN) : Math.max(20, Math.ceil(usedN / 10) * 10);
   // full rows: 50 → 2 × 25, 100 → 4 × 25, small containers → rows of 10
@@ -738,7 +792,7 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
           <div className="rounded-xl border-2 border-dashed border-slate-200 p-6 text-center text-slate-500">
             <PackageOpen className="w-8 h-8 mx-auto text-slate-300" />
             <div className="mt-2 text-sm">No hay contenedor registrado en este lugar.</div>
-            <Button className="mt-3" icon={Container} onClick={() => onEditSpot(spot, division)}>Colocar contenedor</Button>
+            {!readOnly && <Button className="mt-3" icon={Container} onClick={() => onEditSpot(spot, division)}>Colocar contenedor</Button>}
           </div>
           {rolls.length > 0 && (
             <div className="text-sm text-amber-700 bg-amber-50 rounded-xl px-3 py-2">
@@ -757,7 +811,7 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
         sub={spot ? `Lugar ${spot.code} · División ${division?.code}` : "Sin lugar registrado"}
         onClose={onClose}
         actions={
-          <>
+          readOnly ? null : <>
             {spot && (
               <button onClick={() => onScanHere(spot, division)} title="Registrar con el escáner el contenedor de este lugar"
                 className="p-2 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50"><ScanLine className="w-4 h-4" /></button>
@@ -765,6 +819,13 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
             {spot && (
               <button onClick={() => onEditSpot(spot, division)} title="Mover, cambiar o quitar el contenedor"
                 className="p-2 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50"><Pencil className="w-4 h-4" /></button>
+            )}
+            {rolls.some(canMove) && (
+              <button onClick={() => (picking ? stopPicking() : startPicking())} title="Mover rollos a otro contenedor"
+                aria-pressed={picking}
+                className={cx("p-2 rounded-lg", picking ? "bg-indigo-600 text-white" : "text-slate-500 hover:text-indigo-700 hover:bg-indigo-50")}>
+                <ArrowLeftRight className="w-4 h-4" />
+              </button>
             )}
           </>
         }
@@ -811,11 +872,19 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
 
       {/* Roll detail or list */}
       {roll ? (
-        <RollDetail roll={roll} agingDays={agingDays} onBack={() => setRollId(null)} onHistory={() => openRoll(roll)} />
+        <RollDetail roll={roll} agingDays={agingDays} onBack={() => setRollId(null)} onHistory={() => openRoll(roll)}
+          onMove={!readOnly && canMove(roll) ? () => startPicking(roll) : null} />
       ) : (
         <>
           <div className="px-4 pt-3 flex-shrink-0 space-y-2">
-            <div className="flex gap-1 p-0.5 rounded-lg bg-slate-100 text-xs" role="tablist">
+            {picking && (
+              <div className="rounded-lg bg-indigo-50 text-indigo-800 px-3 py-2 text-xs flex items-center gap-2">
+                <ArrowLeftRight className="w-3.5 h-3.5 flex-shrink-0" />
+                <span className="flex-1">Marque los rollos que salen de {code} y elija el contenedor de destino abajo.</span>
+                <button onClick={pickAllShown} className="font-semibold underline whitespace-nowrap">{allShownPicked ? "Quitar todos" : `Todos (${movableShown.length})`}</button>
+              </div>
+            )}
+            <div className={cx("flex gap-1 p-0.5 rounded-lg bg-slate-100 text-xs", picking && "hidden")} role="tablist">
               {[["rolls", `Rollos (${rolls.length})`], ["po", "Por PO"], ["fabric", "Por tela"]].map(([k, label]) => (
                 <button key={k} onClick={() => setTab(k)}
                   className={cx("flex-1 px-2 py-1.5 rounded-md font-medium", tab === k ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800")}>
@@ -855,10 +924,27 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
               </div>
             ) : tab === "rolls" ? (
               <ul className="divide-y divide-slate-100">
-                {shown.map((r) => (
+                {shown.map((r) => {
+                  const on = picked.has(r.id);
+                  const locked = picking && !canMove(r);
+                  return (
                   <li key={r.id}>
-                    <button onClick={() => setRollId(r.id)} className="w-full px-4 py-2 flex items-center gap-3 text-left hover:bg-slate-50">
-                      <span className={cx("w-2.5 h-2.5 rounded-sm flex-shrink-0", slotColor(r, agingDays))} />
+                    <button
+                      onClick={() => (picking ? togglePick(r) : setRollId(r.id))}
+                      disabled={locked}
+                      aria-pressed={picking ? on : undefined}
+                      title={locked ? "En inspección: se mueve cuando regrese" : undefined}
+                      className={cx("w-full px-4 py-2 flex items-center gap-3 text-left",
+                        on ? "bg-indigo-50" : "hover:bg-slate-50", locked && "opacity-40 cursor-not-allowed")}
+                    >
+                      {picking ? (
+                        <span className={cx("w-4 h-4 rounded flex items-center justify-center flex-shrink-0 ring-1",
+                          on ? "bg-indigo-600 ring-indigo-600 text-white" : "bg-white ring-slate-300")}>
+                          {on && <Check className="w-3 h-3" />}
+                        </span>
+                      ) : (
+                        <span className={cx("w-2.5 h-2.5 rounded-sm flex-shrink-0", slotColor(r, agingDays))} />
+                      )}
                       <span className="min-w-0 flex-1">
                         <span className="block font-mono text-sm font-semibold text-slate-900 truncate">{r.roll_no}</span>
                         <span className="block text-xs text-slate-500 truncate">
@@ -875,7 +961,8 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
                       </span>
                     </button>
                   </li>
-                ))}
+                  );
+                })}
                 {shown.length === 0 && <li className="px-4 py-6 text-center text-sm text-slate-400">Ningún rollo coincide.</li>}
               </ul>
             ) : (
@@ -898,6 +985,22 @@ function ContainerPanel({ target, agingDays, version, focusRollId, onClose, onSc
               </ul>
             )}
           </div>
+          {picking && (
+            <div className="flex-shrink-0 border-t border-slate-200 bg-white px-4 py-3 space-y-2"
+                 style={{ paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom, 0px))" }}>
+              <div className="text-xs text-slate-500 fab-tnum">
+                <b className="text-slate-900">{picked.size}</b> rollo(s) seleccionados
+                {picked.size > 0 && ` · ${num(rolls.filter((r) => picked.has(r.id)).reduce((a, r) => a + n0(r.yards), 0), 1)} yd`}
+              </div>
+              <LocationPicker containers={destinations} value={dest} onChange={setDest} emptyLabel="Mover a…" className="w-full" />
+              <div className="flex gap-2">
+                <Button variant="secondary" className="flex-1 justify-center" onClick={stopPicking}>Cancelar</Button>
+                <Button icon={ArrowLeftRight} className="flex-1 justify-center" disabled={!picked.size || !dest} loading={moving} onClick={moveRolls}>
+                  Mover {picked.size || ""}
+                </Button>
+              </div>
+            </div>
+          )}
         </>
       )}
     </>
@@ -922,7 +1025,7 @@ function PanelHeader({ title, sub, onClose, actions }) {
   );
 }
 
-function RollDetail({ roll: r, agingDays, onBack, onHistory }) {
+function RollDetail({ roll: r, agingDays, onBack, onHistory, onMove = null }) {
   const F = ({ label, value, mono, wide }) => (
     <div className={cx("min-w-0", wide && "col-span-2")}>
       <div className="fab-t11 text-slate-400">{label}</div>
@@ -969,6 +1072,7 @@ function RollDetail({ roll: r, agingDays, onBack, onHistory }) {
           {r.remarks && <F label="Observaciones" value={r.remarks} wide />}
         </div>
         <div className="mt-4 flex gap-2">
+          {onMove && <Button size="sm" icon={ArrowLeftRight} onClick={onMove}>Mover a otro contenedor</Button>}
           <Button variant="secondary" size="sm" icon={History} onClick={onHistory}>Historial completo</Button>
         </div>
       </div>

@@ -18,7 +18,9 @@ export default function CuttingApp() {
 
       <NavCutting />
 
-      <div className="max-w-7xl mx-auto p-4 sm:p-6">
+      {/* Ancho completo: en pantallas grandes la lista y el detalle usan todo el
+          espacio (tope de 1920px para que no se estire de más en ultra-wide). */}
+      <div className="w-full max-w-[1920px] mx-auto px-4 py-4 sm:px-6 sm:py-6 xl:px-8">
         <div className="mb-6 flex gap-2 border-b">
           {[
             { id: "overview", label: "Dashboard" },

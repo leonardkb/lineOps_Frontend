@@ -39,6 +39,7 @@ import ITControlPanel from "./components/IT/ITControlPanel";
 import VerificadorSection from "./components/verificador/VerificadorSection";
 import RouteGuard from "./components/RouteGuard";
 import UpdateBanner from "./components/UpdateBanner";
+import FabricWarehouseAnalytics from "./pages/FabricWH/FabricWarehouseAnalytics";
 
 export default function App() {
   return (
@@ -83,7 +84,7 @@ export default function App() {
 
          <Route path="/fabric-warehouse" element={<FabricWarehouse />} /> {/*fabric warehouse route */}
         <Route path="/fabric-warehouse/:tab" element={<FabricWarehouse />} /> {/*fabric warehouse sections */}
-
+        <Route path="/fabric-wh-analytics" element={<FabricWarehouseAnalytics />} /> {/*fabric warehouse analytics route */}
         <Route path='/style-order' element={<StyleOrderWizard/>} /> {/*style order wizard route */}
         <Route path='/verificador/*' element={<VerificadorSection/>} /> {/*verificador route */}
         <Route path="/it-control" element={<ITControlPanel />} /> {/* IT control route */}

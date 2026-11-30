@@ -350,16 +350,38 @@ const buildGroupView = (group, members) => {
 };
 
 // Reparte las marcadas del grupo entre sus órdenes.
-// Por cada talla de cada marcada, los paneles se dan a las órdenes en orden de
-// prioridad (luego fecha) hasta cubrir lo que pide cada una; lo que sobra va a
-// la última orden que lleva esa talla. Las marcadas verificadas no se tocan:
+// Por cada talla de cada marcada: si los paneles alcanzan, cada orden recibe
+// los que necesita; si no alcanzan, se reparten en proporción a lo que le
+// falta a cada una. Lo que sobra se reparte en proporción al pedido de cada
+// orden en esa talla (no todo a una sola). Una tela sólo se reparte entre las
+// órdenes que la llevan. Las marcadas verificadas no se tocan:
 // cuentan con lo que cada orden ya tiene.
 // → Map(cutOrderId → { markers: [...serializadas], byFabric: Map(tela → Map(talla → pzas)) })
 // Con varias telas, cada tela cubre el pedido completo de cada orden: lo que
 // "falta" se lleva por separado para cada tela. byTalla reporta lo planeado de
 // la tela que se pida (byFabric → Map(fabricKey → Map(talla → pzas))).
+// Reparte n paneles entre `takers` en proporción a weight(co); los restos van
+// a los de mayor fracción (desempate: el orden de `takers`, o sea prioridad).
+const splitPanels = (n, takers, weight) => {
+  const tot = takers.reduce((s, co) => s + weight(co), 0);
+  if (!(tot > 0) || n <= 0) return new Map();
+  const raw = takers.map((co, i) => {
+    const exact = (n * weight(co)) / tot;
+    return { co, i, exact, n: Math.floor(exact) };
+  });
+  let left = n - raw.reduce((s, r) => s + r.n, 0);
+  [...raw]
+    .sort((a, b) => (b.exact - b.n) - (a.exact - a.n) || a.i - b.i)
+    .forEach((r) => { if (left > 0) { r.n += 1; left -= 1; } });
+  return new Map(raw.filter((r) => r.n > 0).map((r) => [r.co.id, r.n]));
+};
+
 const allocateGroup = (markers, members, fabricOptions = []) => {
   const ms = [...members].sort(memberSort);
+  // ¿La orden lleva esta tela? (las telas "sueltas" X|… aplican a todas)
+  const usesFabric = (co, fk) =>
+    String(fk).startsWith("X|") ||
+    orderFabrics(co).some((f) => fkey(f).toUpperCase() === String(fk).toUpperCase());
   const fkOf = (m) => markerFabricKey(m, fabricOptions);
   const needs = new Map(); // fabricKey → Map(coId → Map(talla → falta))
   const needFor = (fk) => {
@@ -394,24 +416,31 @@ const allocateGroup = (markers, members, fabricOptions = []) => {
     markerLines(m).forEach((l) => {
       const talla = String(l.talla);
       const per = num(l.perPanel);
-      let left = Math.round(num(l.panels));
-      const takers = ms.filter((co) => need.get(co.id).has(talla));
+      const total = Math.round(num(l.panels));
+      let takers = ms.filter((co) => usesFabric(co, fk) && need.get(co.id).has(talla));
+      if (!takers.length) takers = ms.filter((co) => need.get(co.id).has(talla));
+      if (!takers.length) takers = ms.slice(0, 1);
+      const needPanels = (co) => Math.max(0, Math.ceil((need.get(co.id).get(talla) || 0) / per));
+      const wanted = takers.reduce((s, co) => s + needPanels(co), 0);
+
+      // 1) Cubrir lo que falta: completo si alcanza, si no en proporción.
+      const give = total >= wanted
+        ? new Map(takers.filter((co) => needPanels(co) > 0).map((co) => [co.id, needPanels(co)]))
+        : splitPanels(total, takers, needPanels);
+      // 2) Sobrante: en proporción al pedido de cada orden en esa talla.
+      const extra = total - [...give.values()].reduce((s, v) => s + v, 0);
+      if (extra > 0) {
+        const sizeOf = (co) => orderSizes(co).find((x) => x.talla === talla)?.quantity || 0;
+        const more = splitPanels(extra, takers, sizeOf);
+        if (!more.size) more.set(takers[takers.length - 1].id, extra);
+        more.forEach((v, id) => give.set(id, (give.get(id) || 0) + v));
+      }
       takers.forEach((co) => {
-        if (left <= 0) return;
-        const want = need.get(co.id).get(talla);
-        if (want <= 0) return;
-        const n = Math.min(left, Math.ceil(want / per));
-        left -= n;
+        const n = give.get(co.id) || 0;
+        if (n <= 0) return;
         perMember.get(co.id).push({ talla, panels: n, perPanel: per });
         addPieces(fk, co.id, talla, n * per);
       });
-      if (left > 0) {
-        const co = takers[takers.length - 1] || ms[0];
-        const lines = perMember.get(co.id);
-        const ex = lines.find((x) => x.talla === talla);
-        if (ex) ex.panels += left; else lines.push({ talla, panels: left, perPanel: per });
-        addPieces(fk, co.id, talla, left * per);
-      }
     });
     ms.forEach((co) => {
       const lines = perMember.get(co.id);
@@ -947,7 +976,7 @@ export default function CutPlanning() {
 
       {/* Maestro–detalle: lista fija a la izquierda, planeación a la derecha.
           En pantallas chicas se ve una a la vez (lista ↔ editor). */}
-      <div className="lg:grid lg:grid-cols-[340px_minmax(0,1fr)] lg:gap-5 lg:items-start">
+      <div className="lg:grid lg:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[400px_minmax(0,1fr)] lg:gap-5 lg:items-start">
       {/* Selector de orden */}
       <aside className={`${mobileList ? "flex" : "hidden"} lg:flex flex-col gap-3 lg:sticky lg:top-[4.5rem] lg:h-[calc(100vh-5.5rem)] min-h-0`}>
         <div className="grid grid-cols-3 rounded-xl bg-gray-100 p-1">
@@ -1179,7 +1208,7 @@ export default function CutPlanning() {
               )}
             </div>
 
-            <div className="px-5 py-4 grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm border-b">
+            <div className="px-5 py-4 grid grid-cols-2 sm:grid-cols-4 2xl:grid-cols-6 gap-2 text-sm border-b">
               {selected.isGroup && selected.groupBy === "item_code"
                 ? <Info label="Item code" value={selected.item_codes.join(", ")} />
                 : <Info label="PO cliente" value={selected.customer_po} />}
@@ -1203,7 +1232,7 @@ export default function CutPlanning() {
                     <h3 className="font-semibold text-gray-900">Telas de la orden</h3>
                     <span className="text-xs text-gray-500">Cada tela se planea por las {rnd(totals.quantity)} pzas del pedido</span>
                   </div>
-                  <div className="grid gap-2 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3" role="tablist">
+                  <div className="grid gap-2 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4" role="tablist">
                     {fabricTabs.map((t, ti) => {
                       const pr = fabricProgress.get(t.key) || { covered: 0, total: 0, markers: 0 };
                       const on = activeTab?.key === t.key;
@@ -1450,7 +1479,7 @@ export default function CutPlanning() {
                         </div>
 
                         {/* Tallas del trazo */}
-                        <div className="p-3 grid gap-2 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="p-3 grid gap-2 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                           {m.lines.map((l, li) => {
                             const perPanel = num(l.perPanel);
                             const linePanels = num(l.panels);
@@ -1744,7 +1773,7 @@ function GroupAllocation({ members, allocation, tallas, fabricKey, fabricLabel }
         Reparto por orden{fabricLabel && <span className="ml-2 text-xs font-mono font-medium text-slate-600">{fabricLabel}</span>}
       </h3>
       <p className="text-xs text-gray-500 mb-2">
-        Los paneles se asignan por prioridad y fecha; lo que sobra de una talla va a la última orden que la lleva.
+        Cada orden recibe los paneles que necesita; si no alcanzan, se reparten en proporción, y lo que sobra se reparte según el pedido de cada orden.
       </p>
       <div className="overflow-x-auto rounded-xl border border-gray-200">
         <table className="w-full text-sm">

@@ -4,6 +4,9 @@
 #   .\deploy.ps1 lineops
 #   .\deploy.ps1 skyrina
 #   .\deploy.ps1 lineops -AwsProfile some-other-profile   # optional override
+#   .\deploy.ps1 lineops -Roles fabric_warehouse           # "nueva versión" bar only for these roles
+#   .\deploy.ps1 lineops -Roles fabric_warehouse,planner   # several roles, comma separated
+#   (no -Roles = the update is for everyone)
 #
 # What it does, in order:
 #   1. npm run build
@@ -26,7 +29,10 @@ param(
     [ValidateSet("lineops", "skyrina")]
     [string]$Target,
 
-    [string]$AwsProfile = "frontend-deploy"
+    [string]$AwsProfile = "frontend-deploy",
+
+    # Roles that should see the "nueva versión" bar for this deployment. Empty = everyone.
+    [string[]]$Roles = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,9 +74,20 @@ aws sts get-caller-identity --profile $AwsProfile --query Arn --output text
 Assert-LastCommand "AWS credential check (is the '$AwsProfile' profile configured?)"
 
 # --- 1. build --------------------------------------------------------------
+if ($Roles.Count -gt 0) {
+    Write-Host "==> Update bar will show only for roles: $($Roles -join ', ')" -ForegroundColor Cyan
+} else {
+    Write-Host "==> Update bar will show for everyone" -ForegroundColor Cyan
+}
+
 Write-Host "==> npm run build" -ForegroundColor Cyan
-npm run build
-Assert-LastCommand "npm run build"
+$env:UPDATE_ROLES = ($Roles -join ",")   # read by the appVersion plugin in vite.config.js
+try {
+    npm run build
+    Assert-LastCommand "npm run build"
+} finally {
+    Remove-Item Env:UPDATE_ROLES -ErrorAction SilentlyContinue
+}
 
 if (-not (Test-Path $distDir)) {
     throw "Build folder '$distDir' not found. Are you in the right project directory?"

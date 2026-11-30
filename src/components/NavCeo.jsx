@@ -1,5 +1,6 @@
 // NavCeo.jsx - CEO specific navigation bar
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { ChevronDown, Layers, PackageCheck } from "lucide-react";
 import { Link, NavLink, useNavigate, useLocation } from "react-router-dom";
 import { API_URL } from "../lib/masterCodeCatalog";
 import NavFactoryDirector from "./NavFactoryDirector";
@@ -139,8 +140,33 @@ function NavCeoPanel() {
     { name: "Mechanics", path: "/mecanics" },
     { name: "Merchant Analytics", path: "/merchant-analytics" },
     { name: "Cut-Analytics", path: "/cut-order-analytics" },
-    { name: "FWH-Analytics", path: "/fwh-analytics" },
+    // One "Warehouse" entry; its pages open from a dropdown.
+    {
+      name: "Warehouse",
+      key: "warehouse",
+      children: [
+        { name: "Fabric Warehouse", path: "/fabric-wh-analytics", icon: Layers, hint: "Rollos recibidos, salidas e inventario" },
+        { name: "Finished Warehouse", path: "/fwh-analytics", icon: PackageCheck, hint: "Recepción de producto terminado" },
+      ],
+    },
   ];
+
+  // Warehouse dropdown (desktop) — closes on outside click, Escape and route change.
+  const [whOpen, setWhOpen] = useState(false);
+  const whRef = useRef(null);
+  useEffect(() => { setWhOpen(false); }, [location.pathname]);
+  useEffect(() => {
+    if (!whOpen) return undefined;
+    const onDown = (e) => { if (whRef.current && !whRef.current.contains(e.target)) setWhOpen(false); };
+    const onKey = (e) => { if (e.key === "Escape") setWhOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [whOpen]);
+  const groupActive = (item) => (item.children || []).some((c) => location.pathname.startsWith(c.path));
 
   const handleLogout = () => {
     localStorage.removeItem('token');
@@ -189,7 +215,47 @@ function NavCeoPanel() {
         <div className="flex items-center gap-4 lg:gap-6">
         {/* Desktop Menu */}
         <ul className="hidden md:flex gap-6 lg:gap-8 font-medium">
-          {menu.map((item) => (
+          {menu.map((item) => item.children ? (
+            <li key={item.key} className="relative" ref={whRef}>
+              <button
+                type="button"
+                onClick={() => setWhOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={whOpen}
+                className={`inline-flex items-center gap-1 cursor-pointer transition duration-200 pb-1 ${
+                  groupActive(item)
+                    ? "text-blue-400 border-b-2 border-blue-400"
+                    : "hover:text-blue-400 hover:border-b-2 hover:border-blue-400"
+                }`}
+              >
+                {item.name}
+                <ChevronDown className={`w-4 h-4 transition-transform ${whOpen ? "rotate-180" : ""}`} />
+              </button>
+              {whOpen && (
+                <div role="menu" className="absolute right-0 top-full mt-3 w-64 rounded-xl bg-white text-gray-800 shadow-xl ring-1 ring-black/5 py-1.5 z-50">
+                  {item.children.map((c) => (
+                    <NavLink
+                      key={c.path}
+                      to={c.path}
+                      role="menuitem"
+                      onClick={() => setWhOpen(false)}
+                      className={({ isActive }) =>
+                        `flex items-start gap-3 px-3 py-2.5 mx-1.5 rounded-lg transition ${
+                          isActive ? "bg-blue-50 text-blue-700" : "hover:bg-gray-50"
+                        }`
+                      }
+                    >
+                      <c.icon className="w-4 h-4 mt-0.5 shrink-0 text-gray-500" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold">{c.name}</span>
+                        <span className="block text-xs font-normal text-gray-500">{c.hint}</span>
+                      </span>
+                    </NavLink>
+                  ))}
+                </div>
+              )}
+            </li>
+          ) : (
             <li key={item.path}>
               <NavLink
                 to={item.path}
@@ -245,7 +311,29 @@ function NavCeoPanel() {
       {open && (
         <div className="bg-gray-800 md:hidden border-t border-gray-700">
           <ul className="flex flex-col gap-3 px-6 py-4 font-medium">
-            {menu.map((item) => (
+            {menu.map((item) => item.children ? (
+              <li key={item.key}>
+                <span className={`block py-2 ${groupActive(item) ? "text-blue-400" : "text-gray-300"}`}>{item.name}</span>
+                <ul className="ml-3 border-l border-gray-700 flex flex-col">
+                  {item.children.map((c) => (
+                    <li key={c.path}>
+                      <NavLink
+                        to={c.path}
+                        onClick={() => setOpen(false)}
+                        className={({ isActive }) =>
+                          `flex items-center gap-2 py-2 pl-3 cursor-pointer transition duration-200 ${
+                            isActive ? "text-blue-400" : "hover:text-blue-400"
+                          }`
+                        }
+                      >
+                        <c.icon className="w-4 h-4 shrink-0" />
+                        {c.name}
+                      </NavLink>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ) : (
               <li key={item.path}>
                 <NavLink
                   to={item.path}

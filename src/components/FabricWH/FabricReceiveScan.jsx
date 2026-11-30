@@ -1,14 +1,16 @@
 // components/FabricWH/FabricReceiveScan.jsx
 // Almacén de Tela — Recepción en tres secciones (PDA).
 //
-//   1. Escanear rollos        Scan every roll that arrived: rolls on the Skytex
-//                             list are checked off it; any other roll is accepted
-//                             with «Aceptar rollos sin solicitud». Each scan is
-//                             saved right away (status «arrived»).
-//                             «Cargar Excel / CSV» adds the rolls of a file to the
-//                             same list first (FabricRollsUpload), then they are
-//                             scanned as usual. Their labels (supplier format,
-//                             QR + Code 128) are printed with FabricLabelPrint.
+//   1. Escanear rollos        Scan every roll that arrived: rolls on the «Lista
+//                             general» are checked off it; any other roll is
+//                             accepted with «Aceptar rollos sin solicitud». Each
+//                             scan is saved right away (status «arrived»).
+//                             «Cargar lista de empaque» (FabricRollsUpload):
+//                               a. whose list it is (Skytex, Ray or another name)
+//                               b. the Excel / CSV file → rolls on the list
+//                               c. «¿Imprimir etiquetas?» → FabricLabelPrint
+//                               d. «Ya puede escanear los rollos»
+//                             The Lista general can be filtered by who sent it.
 //   2. Asignar a contenedor   Select scanned rolls (tap or scan them), scan the
 //                             container (F33) and then the spot where it is (A01),
 //                             «Guardar N en F33» → in stock. When no container has
@@ -21,10 +23,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   RefreshCw, RotateCcw, CheckCircle2, AlertCircle, AlertTriangle, ChevronDown,
-  PackageCheck, Truck, Boxes, MapPin, Box, Clock, Check, Search, X, ArrowRight, FileSpreadsheet, Printer,
+  PackageCheck, Truck, Boxes, MapPin, Box, Clock, Check, Search, X, ArrowRight, FileSpreadsheet, Printer, ScanLine,
 } from "lucide-react";
 import {
-  api, post, num, cx, beep, vibrate, Card, CardHeader, Button, PageHeader,
+  api, post, num, cx, beep, vibrate, Card, CardHeader, Button, PageHeader, Modal,
   ProgressBar, EmptyState, Pill, todayStr, fmtTime, useToast, useConfirm, useRollDrawer, notifyChange,
 } from "./fabricShared";
 import FabricRollsUpload from "./FabricRollsUpload";
@@ -32,14 +34,34 @@ import FabricLabelPrint from "./FabricLabelPrint";
 
 const UNREQ_KEY = "fabricAllowUnrequested";
 const TAB_KEY = "fabricReceptionTab";
-const EMPTY = { expected: [], arrived: [], temporary: [], today: [], space: { placed: 0, withRoom: 0, free: 0, boxes: [] }, places: [], maxPutAway: 500 };
+const EMPTY = { expected: [], arrived: [], temporary: [], today: [], origins: [], space: { placed: 0, withRoom: 0, free: 0, boxes: [] }, places: [], maxPutAway: 500 };
 
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
 };
+// Rolls whose arrival was scanned on THIS device. With two or more people
+// receiving at once (even with the same user account), «Asignar a contenedor»
+// shows each PDA its own rolls first, so nobody has to guess which ones are theirs.
+const MINE_KEY = "fabricReceptionMine";
+const mine = {
+  get: () => { try { return new Set(JSON.parse(localStorage.getItem(MINE_KEY) || "[]").map(String)); } catch { return new Set(); } },
+  save: (set) => { try { localStorage.setItem(MINE_KEY, JSON.stringify([...set].slice(-3000))); } catch { /* ignore */ } },
+  add: (id) => { if (id == null) return; const s = mine.get(); s.add(String(id)); mine.save(s); },
+  remove: (ids) => { const s = mine.get(); ids.forEach((id) => s.delete(String(id))); mine.save(s); },
+  // Keep only rolls still waiting (arrived / temporary).
+  prune: (rolls) => { const live = new Set(rolls.map((r) => String(r.id))); const s = mine.get(); mine.save(new Set([...s].filter((id) => live.has(id)))); },
+};
 const sumYards = (rows) => rows.reduce((s, r) => s + (Number(r.yards) || 0), 0);
-const rollLine = (r) => [r.fabric_name, r.color, r.po_number && `PO ${r.po_number}`].filter(Boolean).join(" · ") || "Datos de Skytex pendientes";
+const rollLine = (r) => [r.fabric_name, r.color, r.po_number && `PO ${r.po_number}`].filter(Boolean).join(" · ") || "Datos de la lista pendientes";
+// Who sent the list a roll is on: the packing list loaded (Skytex, Ray, …), or
+// Skytex for rolls of its transfers. null = scanned without being on any list.
+const originOf = (r) => r.list_origin || (r.source === "scan" ? null : "Skytex");
+const NO_LIST = "Sin lista";
+// «Skytex» or, for files with several suppliers, «Skytex 1,577 · Ray 230 · …».
+const originsText = (d) => (d?.origins?.length > 1
+  ? d.origins.map((o) => `${o.origin} ${num(o.rolls)}`).join(" · ")
+  : d?.origin || "empaque");
 const daysSince = (ts) => (ts ? Math.max(0, Math.floor((Date.now() - new Date(ts).getTime()) / 86400000)) : null);
 const sinceText = (ts) => {
   const d = daysSince(ts);
@@ -63,11 +85,25 @@ export default function FabricReceiveScan({ onNavigate = () => {} }) {
     if (!quiet) setLoading(true);
     try {
       const d = await api(`/reception?date=${todayStr()}`);
+      mine.prune([...(d.arrived || []), ...(d.temporary || [])]);
       setData({ ...EMPTY, ...d, space: { ...EMPTY.space, ...(d.space || {}) } });
     } catch (e) { toast({ kind: "err", text: e.message }); }
     finally { if (!quiet) setLoading(false); }
   }, [toast]);
   useEffect(() => { load(); }, [load]);
+
+  // Several PDAs work at once: bring the lists up to date when a section is
+  // opened and when the PDA screen turns back on (no timer polling).
+  const firstTab = useRef(true);
+  useEffect(() => {
+    if (firstTab.current) { firstTab.current = false; return; }
+    load(true);
+  }, [tab, load]);
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === "visible") load(true); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [load]);
 
   const tabs = [
     { key: "scan", n: 1, label: "Escanear rollos", count: data.today.length, hint: "escaneados hoy" },
@@ -246,11 +282,21 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
   const [result, setResult] = useState(null);
   const [openPo, setOpenPo] = useState(null);
   const [q, setQ] = useState("");
+  const [origin, setOrigin] = useState("all");      // filter of the Lista general
   const [uploadOpen, setUploadOpen] = useState(false);
   const [lastUpload, setLastUpload] = useState([]);  // rolls of the last file, for their labels
   const [labels, setLabels] = useState(null);        // { rolls, preselect, title } while printing
+  // After a packing list is loaded: print? → printing → ready to scan.
+  const [after, setAfter] = useState(null);          // { step: "print" | "printing" | "ready", d }
+  const scanRef = useRef(null);
   const openLabels = (rolls, preselect = null, title) => setLabels({ rolls, preselect, title });
-  const uploadLabels = () => openLabels(lastUpload, lastUpload.map((r) => r.id), `Etiquetas · ${lastUpload.length} rollo(s) del archivo`);
+  const uploadLabels = () => openLabels(lastUpload, lastUpload.map((r) => r.id), `Etiquetas · ${lastUpload.length} rollo(s) ${after?.d?.origins?.length > 1 ? "del archivo" : `de la lista de ${after?.d?.origin || "empaque"}`}`);
+  const closeLabels = () => {
+    setLabels(null);
+    setAfter((a) => (a?.step === "printing" ? { ...a, step: "ready" } : a));
+  };
+  const printUpload = () => { setAfter((a) => ({ ...a, step: "printing" })); uploadLabels(); };
+  const startScanning = () => { setAfter(null); setTimeout(() => scanRef.current?.focus(), 50); };
   useEffect(() => { store.set(UNREQ_KEY, allowUnrequested ? "1" : "0"); }, [allowUnrequested]);
 
   const uploaded = (d) => {
@@ -263,13 +309,17 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
       d.errorCount && `${d.errorCount} renglón(es) con error no se cargaron`,
     ].filter(Boolean);
     beep("ok");
-    setLastUpload(d.rolls || []);
+    const rolls = d.rolls || [];
+    setLastUpload(rolls);
+    setOrigin("all");
     setResult({
-      n: Date.now(), kind: "saved", upload: (d.rolls || []).length,
-      label: `Archivo ${d.fileName}`,
-      title: `${(d.onList || 0)} rollo(s) en la lista por llegar`,
+      n: Date.now(), kind: "saved", upload: rolls.length,
+      label: `${d.origins?.length > 1 ? "Lista de varios proveedores" : `Lista de empaque de ${d.origin}`} · ${d.fileName}`,
+      title: `${(d.onList || 0)} rollo(s) en la lista general`,
       text: `${parts.join(" · ")}. Ahora escanee cada rollo conforme llegue.`,
+      parts,
     });
+    setAfter({ step: rolls.length ? "print" : "ready", d: { ...d, parts } });
     reload();
   };
 
@@ -285,15 +335,18 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
     try {
       const d = await post("/reception/arrive", { raw, allowUnrequested: force || allowUnrequested });
       if (d.duplicate) {
+        // Scanned again here: whoever holds it now puts it away.
+        if (d.roll && (d.roll.status === "arrived" || d.roll.status === "temporary")) mine.add(d.roll.id);
         beep("dup"); vibrate([80, 60, 80]);
         setResult({ n, kind: "dup", big: d.roll?.roll_no, text: d.message });
         return;
       }
       beep("ok"); vibrate(40);
+      mine.add(d.roll.id);
       arrivedLocally(d.roll);
       setResult({
         n, kind: "ok", big: d.roll.roll_no,
-        label: d.unrequested ? "Registrado sin solicitud a Skytex" : "Llegó · marcado en la lista de Skytex",
+        label: d.unrequested ? "Registrado sin estar en ninguna lista" : `Llegó · marcado en la lista${originOf(d.roll) ? ` de ${originOf(d.roll)}` : ""}`,
         text: `${rollLine(d.roll)}${d.roll.yards != null ? ` · ${num(d.roll.yards, 1)} yd` : ""}${d.reservedIn ? ` · estaba reservado en ${d.reservedIn}` : ""}`,
       });
       notifyChange();
@@ -306,12 +359,13 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
   const undo = async (r) => {
     const ok = await confirm({
       title: `¿Deshacer el escaneo de ${r.roll_no}?`,
-      text: r.source === "scan" ? "El rollo se quita de la recepción." : "El rollo vuelve a la lista de Skytex como «por llegar».",
+      text: r.source === "scan" ? "El rollo se quita de la recepción." : "El rollo vuelve a la lista general como «por escanear».",
       confirmLabel: "Deshacer", danger: true,
     });
     if (!ok) return;
     try {
       await post(`/rolls/${r.id}/undo-arrival`);
+      mine.remove([r.id]);
       toast({ kind: "info", text: `Escaneo de ${r.roll_no} deshecho.` });
       setResult(null);
       notifyChange();
@@ -319,35 +373,62 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
     } catch (e) { toast({ kind: "err", text: e.message }); }
   };
 
-  // The Skytex list by PO: scanned today vs. still on the way.
-  const poRows = useMemo(() => {
+  // The Lista general (every packing list + Skytex transfers) by origin and PO:
+  // scanned today vs. still to scan.
+  const listToday = useMemo(() => data.today.filter((r) => r.source !== "scan"), [data.today]);
+  const unrequestedToday = useMemo(() => data.today.filter((r) => r.source === "scan"), [data.today]);
+  const originTabs = useMemo(() => {
     const m = new Map();
-    const get = (k) => { if (!m.has(k)) m.set(k, { po: k, scanned: [], pending: [], yards: 0 }); return m.get(k); };
-    for (const r of data.today) if (r.source !== "scan") get(r.po_number || "Sin PO").scanned.push(r);
-    for (const r of data.expected) { const c = get(r.po_number || "Sin PO"); c.pending.push(r); c.yards += Number(r.yards) || 0; }
+    const add = (o, pending) => { const c = m.get(o) || { key: o, pending: 0, total: 0 }; c.total++; if (pending) c.pending++; m.set(o, c); };
+    for (const r of data.expected) add(originOf(r), true);
+    for (const r of listToday) add(originOf(r), false);
+    for (const o of data.origins || []) if (o?.origin && !m.has(o.origin) && o.pending > 0) m.set(o.origin, { key: o.origin, pending: o.pending, total: o.pending });
+    const list = [...m.values()].sort((a, b) => (a.key === "Skytex" ? -1 : b.key === "Skytex" ? 1 : b.pending - a.pending || a.key.localeCompare(b.key, "es")));
+    if (unrequestedToday.length) list.push({ key: NO_LIST, pending: 0, total: unrequestedToday.length });
+    return list;
+  }, [data.expected, listToday, unrequestedToday.length, data.origins]);
+  useEffect(() => { if (origin !== "all" && !originTabs.some((o) => o.key === origin)) setOrigin("all"); }, [originTabs, origin]);
+  const inOrigin = (r) => origin === "all" || originOf(r) === origin;
+  const shownExpected = data.expected.filter(inOrigin);
+  const shownToday = listToday.filter(inOrigin);
+
+  const poRows = useMemo(() => {
+    if (origin === NO_LIST) return [];
+    const m = new Map();
+    const get = (r) => {
+      const po = r.po_number || "Sin PO";
+      const o = originOf(r);
+      const k = `${o}|${po}`;
+      if (!m.has(k)) m.set(k, { key: k, po, origin: o, scanned: [], pending: [], yards: 0 });
+      return m.get(k);
+    };
+    for (const r of shownToday) get(r).scanned.push(r);
+    for (const r of shownExpected) { const c = get(r); c.pending.push(r); c.yards += Number(r.yards) || 0; }
     const t = q.trim().toLowerCase();
     return [...m.values()]
       .filter((p) => !t || p.po.toLowerCase().includes(t) || [...p.scanned, ...p.pending].some((r) => String(r.roll_no).toLowerCase().includes(t)))
       .sort((a, b) => (b.scanned.length > 0) - (a.scanned.length > 0) || b.pending.length - a.pending.length);
-  }, [data.today, data.expected, q]);
-  const unrequestedToday = data.today.filter((r) => r.source === "scan");
+  }, [shownToday, shownExpected, q, origin]);
+  const showNoList = unrequestedToday.length > 0 && !q && (origin === "all" || origin === NO_LIST);
+  const multiOrigin = originTabs.filter((o) => o.key !== NO_LIST).length > 1;
 
   return (
     <div className="grid xl:grid-cols-12 gap-5 items-start">
       <div className="xl:col-span-7 space-y-5 min-w-0">
         <Card className="p-4 sm:p-5 space-y-3">
-          <ScanInput onScan={(raw) => arrive(raw)} label="Escanee cada rollo que llegó" placeholder="Código del rollo (21521211082608)…" />
+          <ScanInput inputRef={scanRef} onScan={(raw) => arrive(raw)} label="Escanee cada rollo que llegó" placeholder="Código del rollo (21521211082608)…" />
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <label className="inline-flex items-center gap-2 text-sm text-slate-600 mr-auto">
               <input type="checkbox" className="rounded border-slate-300 text-indigo-600" checked={allowUnrequested} onChange={(e) => setAllowUnrequested(e.target.checked)} />
-              Aceptar rollos que no están en la lista de Skytex
+              Aceptar rollos que no están en la lista general
             </label>
-            <Button size="sm" variant="secondary" icon={FileSpreadsheet} onClick={() => setUploadOpen(true)}>Cargar Excel / CSV</Button>
+            <Button size="sm" variant="secondary" icon={FileSpreadsheet} onClick={() => setUploadOpen(true)}>Cargar lista de empaque</Button>
           </div>
         </Card>
 
-        <FabricRollsUpload open={uploadOpen} onClose={() => setUploadOpen(false)} onDone={uploaded} />
-        <FabricLabelPrint open={!!labels} onClose={() => setLabels(null)} rolls={labels?.rolls || []} preselect={labels?.preselect || null} title={labels?.title} />
+        <FabricRollsUpload open={uploadOpen} onClose={() => setUploadOpen(false)} onDone={uploaded} origins={data.origins} />
+        <FabricLabelPrint open={!!labels} onClose={closeLabels} rolls={labels?.rolls || []} preselect={labels?.preselect || null} title={labels?.title} />
+        <AfterUpload after={after} onPrint={printUpload} onSkip={() => setAfter((a) => ({ ...a, step: "ready" }))} onStart={startScanning} />
 
         <ResultBanner r={result}>
           {result?.upload > 0 && lastUpload.length > 0 && (
@@ -358,7 +439,7 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
           {result?.kind === "err" && result.code === "not_requested" && (
             <div className="mt-3 flex flex-wrap gap-2">
               <Button size="sm" variant="secondary" onClick={() => arrive(result.raw, true)}>Registrar sin solicitud</Button>
-              <Button size="sm" variant="onDark" onClick={() => onNavigate("solicitar")}>Ir a Solicitar a Skytex</Button>
+              <Button size="sm" variant="onDark" icon={FileSpreadsheet} onClick={() => setUploadOpen(true)}>Cargar lista de empaque</Button>
             </div>
           )}
         </ResultBanner>
@@ -402,15 +483,33 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
         </Card>
       </div>
 
-      {/* The list Skytex sent */}
+      {/* Lista general: every packing list loaded + the Skytex transfers */}
       <Card className="xl:col-span-5 min-w-0 xl:sticky xl:top-20 overflow-hidden">
-        <CardHeader title="Lista de Skytex" subtitle={`${data.expected.length} rollo(s) por llegar · ${data.today.length - unrequestedToday.length} marcados hoy`}
+        <CardHeader title="Lista general"
+          subtitle={`${shownExpected.length} rollo(s) por escanear · ${shownToday.length} marcados hoy${origin !== "all" ? ` · ${origin}` : ""}`}
           actions={(data.expected.length > 0 || data.arrived.length > 0) && (
             <Button size="sm" variant="secondary" icon={Printer}
-              onClick={() => openLabels([...data.expected, ...data.arrived, ...data.temporary], null, "Imprimir etiquetas")}>
+              onClick={() => openLabels(
+                origin === "all" ? [...data.expected, ...data.arrived, ...data.temporary] : [...data.expected, ...data.arrived, ...data.temporary].filter(inOrigin),
+                null, origin === "all" ? "Imprimir etiquetas" : `Etiquetas · lista de ${origin}`)}>
               Etiquetas
             </Button>
           )} />
+        {originTabs.length > 0 && (
+          <div className="px-4 sm:px-5 pb-3 -mt-1 flex gap-1.5 overflow-x-auto no-scrollbar" role="tablist" aria-label="Filtrar por origen de la lista">
+            {[{ key: "all", pending: data.expected.length }, ...originTabs].map((o) => {
+              const on = origin === o.key;
+              return (
+                <button key={o.key} role="tab" aria-selected={on} onClick={() => setOrigin(o.key)}
+                  className={cx("shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium ring-1 ring-inset transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500",
+                    on ? "bg-slate-900 text-white ring-slate-900" : "bg-white text-slate-700 ring-slate-300 hover:bg-slate-50")}>
+                  {o.key === "all" ? "Todas" : o.key}
+                  <span className={cx("text-xs fab-tnum", on ? "text-white/70" : "text-slate-400")}>{o.key === NO_LIST ? o.total : o.pending}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div className="px-4 sm:px-5 pb-3">
           <div className="flex items-center gap-2 rounded-lg bg-slate-50 ring-1 ring-slate-200 px-3 h-9">
             <Search className="w-4 h-4 text-slate-400" />
@@ -419,20 +518,22 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
             {q && <button onClick={() => setQ("")} aria-label="Borrar búsqueda" className="text-slate-400 hover:text-slate-600"><X className="w-4 h-4" /></button>}
           </div>
         </div>
-        {poRows.length === 0 && unrequestedToday.length === 0 ? (
-          <EmptyState icon={Truck} title={q ? "Ninguna PO coincide" : "No hay rollos de Skytex en camino"}
-            text={q ? undefined : "Si la lista llegó en un archivo, cárguela para marcar cada rollo al escanearlo."}
-            action={!q && <Button size="sm" variant="secondary" icon={FileSpreadsheet} onClick={() => setUploadOpen(true)}>Cargar Excel / CSV</Button>} />
+        {poRows.length === 0 && !showNoList ? (
+          <EmptyState icon={Truck}
+            title={q ? "Ninguna PO coincide" : origin !== "all" ? `No hay rollos de ${origin} por escanear` : "No hay rollos por escanear"}
+            text={q ? undefined : "Cuando llegue un camión, cargue su lista de empaque para marcar cada rollo al escanearlo."}
+            action={!q && <Button size="sm" variant="secondary" icon={FileSpreadsheet} onClick={() => setUploadOpen(true)}>Cargar lista de empaque</Button>} />
         ) : (
           <ul className="divide-y divide-slate-100 max-h-[65vh] overflow-y-auto border-t border-slate-100">
             {poRows.map((p) => {
               const total = p.scanned.length + p.pending.length;
-              const open = openPo === p.po;
+              const open = openPo === p.key;
               return (
-                <li key={p.po}>
-                  <button onClick={() => setOpenPo(open ? null : p.po)} aria-expanded={open} className="w-full text-left px-5 py-3 hover:bg-slate-50">
+                <li key={p.key}>
+                  <button onClick={() => setOpenPo(open ? null : p.key)} aria-expanded={open} className="w-full text-left px-5 py-3 hover:bg-slate-50">
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-sm font-semibold text-slate-900 flex-1 truncate">{p.po}</span>
+                      {origin === "all" && multiOrigin && <Pill tone={p.origin === "Skytex" ? "indigo" : "violet"}>{p.origin}</Pill>}
                       <span className="text-xs text-slate-500 fab-tnum">{p.scanned.length}/{total}</span>
                       <ChevronDown className={cx("w-4 h-4 text-slate-400 transition-transform", open && "rotate-180")} />
                     </div>
@@ -443,7 +544,7 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
                     <div className="px-5 pb-2">
                       <button onClick={() => openLabels([...p.pending, ...p.scanned], p.pending.map((r) => r.id), `Etiquetas · PO ${p.po}`)}
                         className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:underline">
-                        <Printer className="w-3.5 h-3.5" /> Imprimir etiquetas de los {p.pending.length} por llegar
+                        <Printer className="w-3.5 h-3.5" /> Imprimir etiquetas de los {p.pending.length} por escanear
                       </button>
                     </div>
                   )}
@@ -457,7 +558,7 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
                               {got && <Check className="w-3 h-3" />}
                             </span>
                             <span className={cx("font-mono flex-1 truncate", got ? "text-emerald-900" : "text-slate-800")}>{r.roll_no}</span>
-                            <span className="text-slate-500 truncate">{got ? `Llegó ${fmtTime(r.arrived_at)}` : r.box_code ? `Reservado en ${r.box_code}` : "En camino"}</span>
+                            <span className="text-slate-500 truncate">{got ? `Llegó ${fmtTime(r.arrived_at)}` : r.box_code ? `Reservado en ${r.box_code}` : r.list_origin ? "Por escanear" : "En Skytex"}</span>
                           </li>
                         );
                       })}
@@ -466,19 +567,67 @@ function ArrivalSection({ data, setData, reload, onNavigate, goAssign }) {
                 </li>
               );
             })}
-            {unrequestedToday.length > 0 && !q && (
+            {showNoList && (
               <li className="px-5 py-3">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-900 flex-1">Sin solicitud a Skytex</span>
+                  <span className="text-sm font-semibold text-slate-900 flex-1">Sin lista</span>
                   <span className="text-xs text-slate-500 fab-tnum">{unrequestedToday.length} hoy</span>
                 </div>
-                <div className="text-xs text-slate-500 mt-1">Se completan cuando se soliciten a Skytex.</div>
+                <div className="text-xs text-slate-500 mt-1">Escaneados sin estar en ninguna lista. Se completan al cargar su lista de empaque.</div>
               </li>
             )}
           </ul>
         )}
       </Card>
     </div>
+  );
+}
+
+// After a packing list is loaded: ask whether to print the labels, then tell the
+// user to go and scan the rolls.
+function AfterUpload({ after, onPrint, onSkip, onStart }) {
+  if (!after || after.step === "printing") return null;
+  const d = after.d || {};
+  const count = (d.rolls || []).length;
+  if (after.step === "print") {
+    return (
+      <Modal open onClose={onSkip} title="Lista de empaque cargada" size="md"
+        footer={<>
+          <Button variant="secondary" onClick={onSkip}>No imprimir</Button>
+          <Button icon={Printer} onClick={onPrint}>Sí, imprimir {count} etiqueta(s)</Button>
+        </>}>
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 rounded-xl bg-emerald-50 ring-1 ring-emerald-200 p-3">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+            <div className="text-sm text-emerald-900 min-w-0">
+              <div className="font-semibold">{num(d.onList || 0)} rollo(s) en la lista general</div>
+              <div className="text-emerald-800">{originsText(d)}</div>
+              <div className="text-emerald-800 truncate">{d.fileName}</div>
+              {d.parts?.length > 0 && <div className="text-emerald-800 mt-0.5">{d.parts.join(" · ")}</div>}
+            </div>
+          </div>
+          <div>
+            <div className="text-base font-semibold text-slate-900">¿Necesita imprimir las etiquetas de estos rollos?</div>
+            <div className="text-sm text-slate-500 mt-0.5">Imprímalas si los rollos llegaron sin etiqueta o con una que el lector no reconoce.</div>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+  return (
+    <Modal open onClose={onStart} title="Listo para escanear" size="sm"
+      footer={<Button icon={ScanLine} onClick={onStart}>Empezar a escanear</Button>}>
+      <div className="text-center py-2">
+        <div className="mx-auto w-14 h-14 rounded-2xl bg-indigo-100 text-indigo-600 flex items-center justify-center">
+          <ScanLine className="w-7 h-7" />
+        </div>
+        <div className="mt-3 text-lg font-semibold text-slate-900">Ahora escanee los rollos</div>
+        <p className="mt-1 text-sm text-slate-600">
+          Escanee cada rollo conforme lo baje o lo encuentre. Cada escaneo lo marca como recibido en la lista general; después asígnele contenedor y lugar en «Asignar a contenedor».
+          {d.origins?.length > 1 && " En la lista general puede filtrar por proveedor."}
+        </p>
+      </div>
+    </Modal>
   );
 }
 
@@ -494,6 +643,12 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
   const [result, setResult] = useState(null);
   const [saving, setSaving] = useState(false);
   const [tempOpen, setTempOpen] = useState(false);
+  // «Este PDA» = rolls whose arrival was scanned on this device; «Todos» = everyone's.
+  const [mineIds, setMineIds] = useState(() => mine.get());
+  const isMine = (r) => mineIds.has(String(r.id));
+  const mineCount = rolls.filter(isMine).length;
+  const [scope, setScope] = useState(() => (rolls.some((r) => mine.get().has(String(r.id))) ? "mine" : "all"));
+  const base = scope === "mine" ? rolls.filter(isMine) : rolls;
   const scanRef = useRef(null);
   const live = useRef({});
   live.current = { rolls, selected, target };
@@ -513,10 +668,10 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
 
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase();
-    if (!t) return rolls;
-    return rolls.filter((r) => [r.roll_no, r.po_number, r.fabric_name, r.color, r.temp_place, r.planned_box_code]
+    if (!t) return base;
+    return base.filter((r) => [r.roll_no, r.po_number, r.fabric_name, r.color, r.temp_place, r.planned_box_code]
       .some((v) => String(v || "").toLowerCase().includes(t)));
-  }, [rolls, q]);
+  }, [base, q]);
   const chosen = rolls.filter((r) => selected.has(r.id));
   const allOn = filtered.length > 0 && filtered.every((r) => selected.has(r.id));
   const toggle = (id) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -579,14 +734,24 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
   const onScan = async (raw) => {
     const { target: t, rolls: list } = live.current;
     let d;
-    try { d = await post("/reception/identify", { raw, expect: !t.box ? "box" : !t.spot ? "spot" : undefined }); }
+    // Once container and spot are set, rolls are expected: roll «A01» wins over spot A01.
+    try { d = await post("/reception/identify", { raw, expect: !t.box ? "box" : !t.spot ? "spot" : "roll" }); }
     catch (e) { return fail(e.message); }
     if (d.kind === "location") return pickSpot(d.location);
     if (d.kind === "box") return pickBox(d.box);
     if (d.kind === "invalid_box") return fail(d.error);
-    // A roll: select it in the list.
-    const hit = (d.rolls || []).find((r) => list.some((x) => x.id === r.id));
+    // A roll: select it in the list. With several PDAs, a roll whose arrival was
+    // scanned on another PDA is not in this PDA's list yet: add it, then select it.
+    let hit = (d.rolls || []).find((r) => list.some((x) => x.id === r.id));
+    const fresh = !hit && (d.rolls || []).find((r) => r.status === (isTemp ? "temporary" : "arrived"));
+    if (fresh) {
+      const key = isTemp ? "temporary" : "arrived";
+      setData((cur) => (cur[key].some((x) => x.id === fresh.id) ? cur : { ...cur, [key]: [fresh, ...cur[key]] }));
+      live.current.rolls = [fresh, ...list];
+      hit = fresh;
+    }
     if (hit) {
+      if (!mine.get().has(String(hit.id))) { mine.add(hit.id); setMineIds(mine.get()); }
       const already = live.current.selected.has(hit.id);
       setSelected((s) => new Set(s).add(hit.id));
       beep(already ? "dup" : "ok"); vibrate(40);
@@ -625,6 +790,7 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
       beep("ok"); vibrate([60, 40, 60]);
       setTarget((t) => ({ ...t, box: d.box || t.box }));
       removeLocally(ids, { status: "in_stock", box_code: box.code, location_code: spot?.code });
+      mine.remove(ids); setMineIds(mine.get());
       setSelected(new Set());
       say({
         kind: "saved", title: `${d.saved} rollo(s) guardados en ${box.code}`,
@@ -692,8 +858,8 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
               <div className="font-semibold">No queda espacio en ningún contenedor</div>
               Seleccione los rollos y muévalos al lugar temporal con el motivo.
             </div>
-            <Button variant="secondary" onClick={() => { setSelected(new Set(rolls.map((r) => r.id))); setTempOpen(true); }}>
-              Mover los {rolls.length} al lugar temporal
+            <Button variant="secondary" onClick={() => { setSelected(new Set(base.map((r) => r.id))); setTempOpen(true); }}>
+              Mover los {base.length} al lugar temporal
             </Button>
           </div>
         ) : null}
@@ -702,13 +868,34 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
         <Card className="overflow-hidden">
           <CardHeader
             title={isTemp ? "Rollos en el lugar temporal" : "Rollos que esperan contenedor"}
-            subtitle={`${rolls.length} rollo(s) · ${num(sumYards(rolls), 1)} yd`}
+            subtitle={`${base.length} rollo(s) · ${num(sumYards(base), 1)} yd${scope === "mine" ? " · escaneados en este PDA" : ""}`}
           />
+          {rolls.length > 0 && (
+            <div className="px-4 sm:px-5 pb-3">
+              <div role="tablist" aria-label="Qué rollos ver" className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+                {[
+                  { key: "mine", label: "Escaneados en este PDA", n: mineCount },
+                  { key: "all", label: "Todos", n: rolls.length },
+                ].map((o) => (
+                  <button key={o.key} role="tab" aria-selected={scope === o.key}
+                    onClick={() => { setScope(o.key); setSelected(new Set()); }}
+                    className={cx("rounded-lg px-3 py-2 text-sm font-medium flex items-center justify-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500",
+                      scope === o.key ? "bg-white shadow-sm text-slate-900" : "text-slate-600 hover:bg-white/60")}>
+                    <span className="truncate">{o.label}</span>
+                    <span className={cx("text-xs fab-tnum rounded-full px-1.5", scope === o.key ? "bg-indigo-100 text-indigo-700" : "bg-white text-slate-500")}>{o.n}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {rolls.length === 0 ? (
             isTemp
               ? <EmptyState icon={Boxes} title="No hay rollos en el lugar temporal" />
               : <EmptyState icon={PackageCheck} title="Todos los rollos escaneados ya tienen contenedor"
                   text={<button onClick={goScan} className="text-indigo-600 hover:underline">Escanear más rollos</button>} />
+          ) : base.length === 0 ? (
+            <EmptyState icon={PackageCheck} title="No hay rollos escaneados en este PDA"
+              text={<>Los rollos que escanee en «Escanear rollos» aparecen aquí. <button onClick={() => setScope("all")} className="text-indigo-600 hover:underline">Ver los de todos ({rolls.length})</button></>} />
           ) : (
             <>
               <div className="px-4 sm:px-5 pb-3 flex items-center gap-3">
@@ -737,6 +924,7 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
                           </div>
                         )}
                       </button>
+                      {scope === "all" && !isMine(r) && <Pill tone="slate">Otro PDA</Pill>}
                       {!isTemp && r.planned_box_code && <Pill tone="slate">Reservado {r.planned_box_code}</Pill>}
                       {r.source === "scan" && <Pill tone="slate">Sin solicitud</Pill>}
                       {isTemp && daysSince(r.temp_at) >= 3 && <Pill tone="amber"><Clock className="w-3 h-3 inline -mt-0.5" /> {daysSince(r.temp_at)} d</Pill>}

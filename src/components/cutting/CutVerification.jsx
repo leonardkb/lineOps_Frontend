@@ -154,8 +154,12 @@ const markerFabricKey = (m, options) => {
   return hit ? fabricKeyOf(hit) : `X|${name}|${code}`;
 };
 // talla → { pieces, panels } de las marcadas VERIFICADAS, combinando telas.
-const cutByTallaAcrossFabrics = (list, options) => {
+// requiredKeys: telas que SIEMPRE cuentan para el mínimo aunque esta lista no
+// traiga marcadas de ellas. En un grupo, una orden que no recibió parte de
+// las marcadas de una tela sigue necesitando esa tela para tener la pieza.
+const cutByTallaAcrossFabrics = (list, options, requiredKeys = []) => {
   const byFabric = new Map(); // fabricKey → Map(talla → pzas)
+  requiredKeys.forEach((k) => byFabric.set(k, new Map()));
   const panels = new Map();   // talla → paneles (todas las telas)
   list.forEach((m) => {
     const fk = markerFabricKey(m, options);
@@ -272,11 +276,121 @@ const serializeMarkers = (list) =>
     })),
   }));
 
+// ---- Corte AGRUPADO ---------------------------------------------------------
+// Un grupo se verifica como UNA sola orden: tallas y piezas sumadas de todas
+// sus órdenes y las marcadas completas del grupo (cut_groups.markers). Al
+// verificar, cada orden guarda la parte que le asignó el planner.
+const asArr = (v) => (Array.isArray(v) ? v : []);
+const groupNo = (id) => `GRUPO-${String(id).padStart(4, "0")}`;
+const uniqStr = (list) => [...new Set(list.filter((v) => v != null && String(v).trim() !== "").map((v) => String(v).trim()))];
+const styleOf = (co) => co.modelo_code || co.style_no || co.style_code || co.estilo;
+
+const buildGroupView = (group, members) => {
+  const ms = [...members].sort((a, b) => Number(a.id) - Number(b.id));
+  const active = ms.filter((co) => co.status !== "cancelled");
+  const first = ms[0] || {};
+
+  // Tallas sumadas (en el orden en que aparecen).
+  const sizes = [];
+  const idx = new Map();
+  active.forEach((co) => orderSizes(co).forEach((s) => {
+    if (!idx.has(s.talla)) { idx.set(s.talla, sizes.length); sizes.push({ talla: s.talla, quantity: 0 }); }
+    sizes[idx.get(s.talla)].quantity += s.quantity;
+  }));
+
+  // Telas: unión de las de todas las órdenes.
+  const fabrics = [];
+  const seenFab = new Set();
+  ms.forEach((co) => orderFabrics(co).forEach((f) => {
+    const k = fabricKeyOf(f).toUpperCase();
+    if (!seenFab.has(k)) { seenFab.add(k); fabrics.push(f); }
+  }));
+
+  // Una marcada del grupo está verificada cuando lo está en todas las órdenes
+  // que llevan parte de ella.
+  const copies = new Map();
+  active.forEach((co) => asArr(co.markers).forEach((m) => {
+    if (!m?.id) return;
+    if (!copies.has(m.id)) copies.set(m.id, []);
+    copies.get(m.id).push(m);
+  }));
+  const markers = asArr(group.markers).map((m) => {
+    const cs = copies.get(m.id) || [];
+    const done = cs.length > 0 && cs.every((c) => c.done);
+    const completedAt = done ? cs.map((c) => c.completedAt).filter(Boolean).sort().pop() || null : null;
+    return { ...m, done, completedAt };
+  });
+
+  const allCompleted = active.length > 0 && active.every((co) => co.status === "completed");
+  const anyStarted = active.some((co) => co.status === "in_progress" || co.status === "awaiting_verification");
+  const sumOrNull = (key) => {
+    const vals = active.map((co) => co[key]).filter((v) => v != null && v !== "");
+    return vals.length ? vals.reduce((s, v) => s + num(v), 0) : null;
+  };
+  const quantity = active.reduce((s, co) => s + num(co.quantity), 0);
+  const totalLength = sumOrNull("total_length");
+  const best = [...active].sort((a, b) => priorityMeta(a.priority).rank - priorityMeta(b.priority).rank)[0];
+
+  return {
+    isGroup: true,
+    groupId: group.id,
+    groupBy: group.group_by,
+    cut_group_id: group.id,
+    id: `G${group.id}`,
+    members: ms,
+    status: allCompleted ? "completed" : anyStarted ? "in_progress" : "pending",
+    priority: best?.priority || "normal",
+    cut_date: active.map((co) => co.cut_date).filter(Boolean).sort()[0] || null,
+    created_at: group.created_at,
+    work_order_id: first.work_order_id,
+    work_order_no: uniqStr(ms.map((co) => co.work_order_no)).join(", "),
+    customer_name: uniqStr(ms.map((co) => co.customer_name)).join(", "),
+    customer_po: uniqStr(ms.map((co) => co.customer_po)).join(", "),
+    color: uniqStr(ms.map((co) => co.color)).join(", "),
+    season: uniqStr(ms.map((co) => co.season)).join(", "),
+    modelo_code: uniqStr(ms.map(styleOf)).join(", "),
+    style_description: uniqStr(ms.map((co) => co.style_description)).join(", "),
+    item_codes: uniqStr(ms.flatMap((co) => asArr(co.item_codes))),
+    fabric: first.fabric,
+    fabric_code: first.fabric_code,
+    fabrics,
+    master_code_photo_url: first.master_code_photo_url,
+    sizes,
+    quantity,
+    amount_cut: active.reduce((s, co) => s + memberCut(co, group.markers), 0),
+    remaining_to_cut: active.reduce((s, co) => s + num(co.remaining_to_cut), 0),
+    total_length: totalLength,
+    yield_per_piece: totalLength != null && quantity > 0 ? totalLength / quantity : null,
+    notes: uniqStr(ms.map((co) => co.notes)).join("\n"),
+    verified_at: allCompleted ? active.map((co) => co.verified_at).filter(Boolean).sort().pop() || null : null,
+    verified_by: allCompleted ? uniqStr(active.map((co) => co.verified_by)).join(", ") : null,
+    verification_notes: allCompleted ? null : active.map((co) => co.verification_notes).find(Boolean) || null,
+    markers,
+  };
+};
+
+// Telas que una orden del grupo debe tener cortadas: todas las que tienen
+// marcadas en el plan del grupo (con las claves de tela de esa orden).
+const groupRequiredKeys = (co, groupMarkers) => {
+  const opts = orderFabrics(co);
+  return [...new Set(asArr(groupMarkers).map((m) => markerFabricKey(m, opts)))];
+};
+
+// Piezas cortadas de una orden del grupo, con la misma regla que el total
+// del grupo: por talla, el mínimo entre TODAS las telas del plan del grupo.
+const memberCut = (co, groupMarkers) => {
+  const cut = cutByTallaAcrossFabrics(buildMarkers(co), orderFabrics(co), groupRequiredKeys(co, groupMarkers));
+  let total = 0;
+  cut.forEach((agg) => { total += agg.pieces; });
+  return total;
+};
+
 /* ======================================================================== */
 /* Componente                                                               */
 /* ======================================================================== */
 export default function CutVerification() {
   const [cutOrders, setCutOrders] = useState([]);
+  const [groups, setGroups] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -298,25 +412,65 @@ export default function CutVerification() {
     fetchCutOrders();
   }, []);
 
+  const cutNo = (co) => `CORTE-${String(co.id).padStart(4, "0")}`;
+
+  // Devuelve { orders, groups } frescos (además de guardarlos en el estado).
   const fetchCutOrders = async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(`${API_URL}/api/cut-orders`, { headers: authHeaders() });
+      const [res, gres] = await Promise.all([
+        fetch(`${API_URL}/api/cut-orders`, { headers: authHeaders() }),
+        fetch(`${API_URL}/api/cut-groups`, { headers: authHeaders() }).catch(() => null),
+      ]);
       const data = await res.json();
-      if (data.success) setCutOrders(data.cutOrders || []);
-      else setError(data.error || "No se pudieron cargar las órdenes de corte");
+      const gdata = gres && gres.ok ? await gres.json() : { cutGroups: [] };
+      if (!data.success) {
+        setError(data.error || "No se pudieron cargar las órdenes de corte");
+        return null;
+      }
+      const orders = data.cutOrders || [];
+      const grps = gdata.cutGroups || [];
+      setCutOrders(orders);
+      setGroups(grps);
+      return { orders, groups: grps };
     } catch (err) {
       setError(err.message);
+      return null;
     } finally {
       setLoading(false);
     }
   };
 
+  // Vista de cada grupo que ya tiene plan (marcadas del grupo).
+  const groupViews = useMemo(() => {
+    const map = new Map();
+    groups.forEach((g) => {
+      const members = cutOrders.filter((co) => Number(co.cut_group_id) === Number(g.id));
+      if (members.length && asArr(g.markers).length) map.set(Number(g.id), buildGroupView(g, members));
+    });
+    return map;
+  }, [groups, cutOrders]);
+
+  // Unidades de verificación: cada grupo aparece UNA vez (sus órdenes no se
+  // listan sueltas); las órdenes sin grupo aparecen como siempre.
+  const units = useMemo(() => {
+    const out = [];
+    const seen = new Set();
+    cutOrders.forEach((co) => {
+      const v = co.cut_group_id ? groupViews.get(Number(co.cut_group_id)) : null;
+      if (!v) { out.push(co); return; }
+      if (seen.has(v.groupId)) return;
+      seen.add(v.groupId);
+      out.push(v);
+    });
+    return out;
+  }, [cutOrders, groupViews]);
+
   // Sólo entran a verificación las órdenes que YA tienen marcadas planeadas.
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return cutOrders
+    return units
       .filter((co) => Array.isArray(co.markers) && co.markers.length > 0)
       .filter((co) => {
         const v = markerVerification(co.markers);
@@ -326,7 +480,7 @@ export default function CutVerification() {
       })
       .filter((co) => {
         if (!q) return true;
-        const hay = `${co.work_order_no} ${co.customer_po || ""} ${co.customer_name || ""} ${co.modelo_code || ""} ${co.style_code || ""} ${co.estilo || ""} ${co.color || ""} ${co.fabric || ""} ${co.fabric_code || ""} CORTE-${String(co.id).padStart(4, "0")} ${(co.item_codes || []).join(" ")} ${priorityMeta(co.priority).label}`.toLowerCase();
+        const hay = `${co.work_order_no} ${co.customer_po || ""} ${co.customer_name || ""} ${co.modelo_code || ""} ${co.style_code || ""} ${co.estilo || ""} ${co.color || ""} ${co.fabric || ""} ${co.fabric_code || ""} CORTE-${String(co.id).padStart(4, "0")} ${(co.item_codes || []).join(" ")} ${priorityMeta(co.priority).label} ${co.isGroup ? `${groupNo(co.groupId)} ${co.members.map((m) => cutNo(m)).join(" ")}` : ""}`.toLowerCase();
         return hay.includes(q);
       })
       .sort((a, b) => {
@@ -337,9 +491,17 @@ export default function CutVerification() {
         if (da !== db) return da - db;
         return new Date(b.created_at) - new Date(a.created_at);
       });
-  }, [cutOrders, filter, searchTerm]);
+  }, [units, filter, searchTerm]);
 
-  const cutNo = (co) => `CORTE-${String(co.id).padStart(4, "0")}`;
+  // Reabre la vista del grupo con datos frescos.
+  const reopenGroup = (gid, fresh) => {
+    const g = (fresh?.groups || groups).find((x) => Number(x.id) === Number(gid));
+    const members = (fresh?.orders || cutOrders).filter((co) => Number(co.cut_group_id) === Number(gid));
+    if (!g || !members.length) { setSelected(null); setMarkers([]); return; }
+    const view = buildGroupView(g, members);
+    setSelected(view);
+    setMarkers(buildMarkers(view));
+  };
 
   const pickOrder = (co) => {
     setSelected(co);
@@ -450,12 +612,14 @@ export default function CutVerification() {
   // `summary`, que va un render por detrás al verificar). Sólo cuentan las
   // marcadas verificadas: así `amount_cut`/`remaining_to_cut` que se guardan en
   // el backend coinciden con el "Cortado" que se ve en pantalla.
-  const sizeProgressFrom = (list) => {
+  const sizeProgressFrom = (list) => sizeProgressFor(list, pedido, fabricOptions);
+  // Igual, para cualquier pedido/telas (cada orden de un grupo usa los suyos).
+  const sizeProgressFor = (list, pedidoArg, fabricsArg, requiredKeys = []) => {
     // talla → { pieces, panels }; con varias telas, el mínimo entre telas.
-    const cut = cutByTallaAcrossFabrics(list, fabricOptions);
+    const cut = cutByTallaAcrossFabrics(list, fabricsArg, requiredKeys);
     const rows = [];
     const seen = new Set();
-    pedido.forEach((p) => {
+    pedidoArg.forEach((p) => {
       const agg = cut.get(String(p.talla)) || { pieces: 0, panels: 0 };
       rows.push({
         talla: p.talla,
@@ -503,6 +667,51 @@ export default function CutVerification() {
       }
     } catch (err) {
       setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Guarda la verificación de un GRUPO en una sola llamada: cada orden recibe
+  // el estado done de las marcadas y su avance por talla (con su parte).
+  // complete=true firma todas las órdenes del grupo.
+  const persistGroup = async (list, okMessage, complete = false) => {
+    if (!selected?.isGroup) return false;
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const flags = new Map(list.map((m) => [m.id, m]));
+      const members = selected.members
+        .filter((co) => co.status !== "cancelled")
+        .map((co) => {
+          const mlist = buildMarkers(co).map((m) => {
+            const f = flags.get(m.id);
+            return f ? { ...m, done: !!f.done, completedAt: f.done ? f.completedAt : null } : m;
+          });
+          return {
+            cutOrderId: co.id,
+            markers: mlist.map((m) => ({ id: m.id, done: !!m.done, completedAt: m.completedAt || null })),
+            sizeProgress: sizeProgressFor(mlist, orderSizes(co), orderFabrics(co), groupRequiredKeys(co, selected.markers)),
+          };
+        });
+      const res = await fetch(`${API_URL}/api/cut-groups/${selected.groupId}/progress`, {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ members, complete }),
+      });
+      const data = await res.json();
+      if (!data.success) {
+        setError(data.error || "No se pudo guardar");
+        return false;
+      }
+      if (okMessage) setMessage(okMessage);
+      const fresh = await fetchCutOrders();
+      reopenGroup(selected.groupId, fresh);
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -578,6 +787,17 @@ export default function CutVerification() {
     );
     setMarkers(next);
     const allDone = next.length > 0 && next.every((x) => x.done);
+    if (selected?.isGroup) {
+      // Grupo: verificada la última marcada, todas sus órdenes quedan cortadas.
+      await persistGroup(
+        next,
+        allDone
+          ? `${m.name} verificada — ${groupNo(selected.groupId)} completo`
+          : `${m.name} verificada — ya puede imprimir sus tickets`,
+        allDone
+      );
+      return;
+    }
     await persist(
       next,
       allDone
@@ -593,6 +813,10 @@ export default function CutVerification() {
   const reopenMarker = async (id) => {
     const next = markers.map((x) => (x.id === id ? { ...x, done: false, completedAt: null } : x));
     setMarkers(next);
+    if (selected?.isGroup) {
+      await persistGroup(next, "Marcada reabierta · devuelta al planner", false);
+      return;
+    }
     await persist(next, "Marcada reabierta · devuelta al planner");
     // Reabrir invalida la verificación total: la CORTE vuelve a "En corte".
     if (selected?.status === "completed") {
@@ -605,6 +829,7 @@ export default function CutVerification() {
     if (v.total === 0 || v.pending > 0) {
       return setError(`Falta verificar ${v.pending || v.total} marcada${(v.pending || v.total) > 1 ? "s" : ""} antes de completar el corte`);
     }
+    if (selected?.isGroup) return persistGroup(markers, `${groupNo(selected.groupId)} completado`, true);
     verifyOrder("Corte completado");
   };
 
@@ -614,6 +839,26 @@ export default function CutVerification() {
     if (onlyMarker && markerTickets(onlyMarker) <= 0) {
       return setError("Esta marcada no tiene paneles ni piezas para imprimir");
     }
+    printEntries([{ co, onlyMarker }], cutNo(co));
+  };
+
+  // Grupo: cada ticket lleva la orden (WO/PO) a la que va esa parte del panel,
+  // así que se imprimen los tickets de cada orden con su reparto.
+  const printGroup = (view, onlyMarker = null) => {
+    const entries = view.members
+      .filter((co) => co.status !== "cancelled")
+      .map((co) => {
+        if (!onlyMarker) return { co, onlyMarker: null };
+        const copy = buildMarkers(co).find((x) => x.id === onlyMarker.id);
+        return copy && markerTickets(copy) > 0 ? { co, onlyMarker: copy } : null;
+      })
+      .filter(Boolean);
+    if (!entries.length) return setError("Esta marcada no tiene paneles ni piezas para imprimir");
+    printEntries(entries, groupNo(view.groupId));
+  };
+
+  // Imprime en una sola ventana los tickets de una o varias órdenes.
+  const printEntries = (entries, title) => {
     // Un QR con "localhost" no abre en el celular: avisar antes de imprimir.
     if (ticketUrlIsLocal() && !window.confirm(
       `Los QR apuntarán a ${ticketBaseUrl()}, que NO abre desde un celular.\n\n` +
@@ -621,6 +866,7 @@ export default function CutVerification() {
       "REACT_APP_PUBLIC_APP_URL antes de imprimir.\n\n¿Imprimir de todos modos?"
     )) return;
     const esc = (s) => String(s ?? "—").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+    const tickets = entries.map(({ co, onlyMarker }) => {
     const estilo = co.modelo_code || co.style_no || co.style_code || co.estilo || co.style_description || "—";
 
     const pedidoMap = new Map(
@@ -738,8 +984,9 @@ export default function CutVerification() {
       </div>`;
     };
 
-    const tickets = panelTickets.map(oneTicket).join("");
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(cutNo(co))}</title>
+    return panelTickets.map(oneTicket).join("");
+    }).join("");
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
       <style>
         :root { --ink:#000; --muted:#333; --line:#000; }
         * { box-sizing:border-box; margin:0; padding:0; }
@@ -825,7 +1072,7 @@ export default function CutVerification() {
       </div>
 
       {/* Maestro–detalle: lista fija a la izquierda, detalle a la derecha. */}
-      <div className="lg:grid lg:grid-cols-[340px_minmax(0,1fr)] lg:gap-5 lg:items-start">
+      <div className="lg:grid lg:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[400px_minmax(0,1fr)] lg:gap-5 lg:items-start">
       {/* Selector de orden */}
       <aside className={`${mobileList ? "flex" : "hidden"} lg:flex flex-col gap-3 lg:sticky lg:top-[4.5rem] lg:h-[calc(100vh-5.5rem)] min-h-0`}>
         <div className="grid grid-cols-3 rounded-xl bg-gray-100 p-1">
@@ -886,8 +1133,12 @@ export default function CutVerification() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className={`w-2 h-2 rounded-full shrink-0 ${colorForWO(co.work_order_id).dot}`} />
-                      <span className="font-mono text-[13px] font-bold text-gray-900">{cutNo(co)}</span>
-                      {co.cut_group_id && (
+                      <span className="font-mono text-[13px] font-bold text-gray-900">{co.isGroup ? groupNo(co.groupId) : cutNo(co)}</span>
+                      {co.isGroup ? (
+                        <span className="text-[10px] rounded-full px-1.5 py-0.5 bg-indigo-100 text-indigo-700 inline-flex items-center gap-0.5" title={co.members.map((m) => cutNo(m)).join(", ")}>
+                          <Link2 className="w-3 h-3" /> {co.members.length} órdenes
+                        </span>
+                      ) : co.cut_group_id && (
                         <span className="text-[10px] rounded-full px-1.5 py-0.5 bg-indigo-100 text-indigo-700 inline-flex items-center gap-0.5" title="Se corta junto con otras órdenes">
                           <Link2 className="w-3 h-3" /> Grupo
                         </span>
@@ -943,7 +1194,12 @@ export default function CutVerification() {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="font-mono font-bold text-gray-900">{cutNo(sel)}</h2>
+                  <h2 className="font-mono font-bold text-gray-900">{sel.isGroup ? groupNo(sel.groupId) : cutNo(sel)}</h2>
+                  {sel.isGroup && (
+                    <span className="text-[11px] rounded-full px-2 py-0.5 bg-indigo-100 text-indigo-700 inline-flex items-center gap-1">
+                      <Link2 className="w-3 h-3" /> {sel.members.length} órdenes · corte agrupado
+                    </span>
+                  )}
                   <span className={`text-[11px] rounded-full px-2 py-0.5 inline-flex items-center gap-1 ${priorityMeta(sel.priority).pill}`}>
                     <span className={`w-1.5 h-1.5 rounded-full ${priorityMeta(sel.priority).dot}`} />
                     {priorityMeta(sel.priority).label}
@@ -959,7 +1215,7 @@ export default function CutVerification() {
 
             {/* Detalles de la orden */}
             <div className="px-5 py-4 border-b space-y-3">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
+              <div className="grid grid-cols-2 sm:grid-cols-4 2xl:grid-cols-6 gap-2 text-sm">
                 <Info label="Cliente" value={sel.customer_name} />
                 <Info label="PO cliente" value={sel.customer_po} />
                 <Info label="Work order" value={sel.work_order_no} />
@@ -970,7 +1226,7 @@ export default function CutVerification() {
                 {selItems.length > 0
                   ? <Info label="Item code" value={selItems.join(", ")} />
                   : <Info label="Descripción" value={sel.style_description} />}
-                <Info label="A cortar" value={`${rnd(sel.quantity)} pzas`} />
+                <Info label="A cortar" value={sel.isGroup ? `${rnd(sel.quantity)} pzas (${sel.members.length} órdenes)` : `${rnd(sel.quantity)} pzas`} />
                 <Info label="Rendimiento" value={sel.yield_per_piece != null ? `${rnd2(sel.yield_per_piece)} m/pza` : "—"} />
                 <Info label="Largo total" value={sel.total_length != null ? `${rnd2(sel.total_length)} m` : "—"} />
                 <Info label="Fecha de corte" value={fmtDate(sel.cut_date)} icon={Calendar} />
@@ -996,7 +1252,9 @@ export default function CutVerification() {
                 </div>
               )}
 
-              {sel.cut_group_id && (
+              {sel.isGroup && <GroupMembers view={sel} cutNo={cutNo} />}
+
+              {!sel.isGroup && sel.cut_group_id && (
                 <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2.5 text-sm text-indigo-900">
                   <div className="flex items-center gap-1.5 font-semibold">
                     <Link2 className="w-4 h-4" /> Corte agrupado · GRUPO-{String(sel.cut_group_id).padStart(4, "0")}
@@ -1031,7 +1289,7 @@ export default function CutVerification() {
                     <h3 className="font-semibold text-gray-900">Telas</h3>
                     <span className="text-xs text-gray-500">Una pieza cuenta como cortada cuando todas sus telas están cortadas</span>
                   </div>
-                  <div className="grid gap-2 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
+                  <div className="grid gap-2 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                     {fabricStatus.map((f) => {
                       const pct = f.total > 0 ? Math.min(Math.round((f.cut / f.total) * 100), 100) : 0;
                       const done = f.total > 0 && f.cut >= f.total;
@@ -1182,7 +1440,7 @@ export default function CutVerification() {
                         </div>
 
                         {/* Tallas del trazo (solo lectura) */}
-                        <div className="p-3 grid gap-2 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="p-3 grid gap-2 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                           {markerLines(m).map((l, li) => {
                             const perPanel = num(l.perPanel);
                             const linePanels = num(l.panels);
@@ -1226,7 +1484,7 @@ export default function CutVerification() {
                                 <RotateCcw className="w-4 h-4" /> Reabrir
                               </button>
                               <button
-                                onClick={() => printTicket(selected, m)}
+                                onClick={() => (selected.isGroup ? printGroup(selected, m) : printTicket(selected, m))}
                                 className="inline-flex items-center gap-1.5 text-sm rounded-lg bg-gray-900 px-3 py-2 font-medium text-white hover:bg-gray-800"
                               >
                                 <Printer className="w-4 h-4" /> Imprimir {tickets} ticket(s)
@@ -1255,7 +1513,10 @@ export default function CutVerification() {
 
               {/* Consolidado por talla (solo lectura) */}
               <div>
-                <h3 className="font-semibold text-gray-900 mb-2">Total por talla</h3>
+                <h3 className="font-semibold text-gray-900 mb-2">
+                  Total por talla
+                  {selected.isGroup && <span className="ml-2 text-xs font-normal text-gray-500">suma de las {selected.members.length} órdenes del grupo</span>}
+                </h3>
                 <div className="overflow-x-auto rounded-xl border border-gray-200">
                   <table className="w-full text-sm">
                     <thead className="bg-gray-50 text-gray-500">
@@ -1308,12 +1569,12 @@ export default function CutVerification() {
               {/* Acciones del corte */}
               <div className="sticky bottom-0 -mx-5 px-5 pt-3 pb-4 bg-white/95 backdrop-blur border-t flex flex-col sm:flex-row gap-2">
                 {selected.status === "completed" ? (
-                  <button onClick={() => printTicket(selected)} className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl border border-gray-300 bg-white px-4 py-3 text-sm font-medium text-gray-800 hover:bg-gray-50">
+                  <button onClick={() => (selected.isGroup ? printGroup(selected) : printTicket(selected))} className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl border border-gray-300 bg-white px-4 py-3 text-sm font-medium text-gray-800 hover:bg-gray-50">
                     <Printer className="w-4 h-4" /> Imprimir todas las marcadas
                   </button>
                 ) : verification.total === 0 ? (
                   <div className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm font-medium text-gray-400">
-                    Esta orden no tiene marcadas por verificar
+                    {selected.isGroup ? "Este grupo" : "Esta orden"} no tiene marcadas por verificar
                   </div>
                 ) : verification.pending > 0 ? (
                   <div className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-700">
@@ -1337,6 +1598,65 @@ export default function CutVerification() {
 /* ======================================================================== */
 /* UI atoms (compartibles con CutPlanning.jsx)                              */
 /* ======================================================================== */
+// Órdenes del grupo: pedido de cada una y lo que lleva cortado (su parte de
+// las marcadas verificadas). El total de arriba es la suma de todas.
+function GroupMembers({ view, cutNo }) {
+  const active = view.members.filter((co) => co.status !== "cancelled");
+  const tot = active.reduce(
+    (a, co) => ({ q: a.q + num(co.quantity), c: a.c + memberCut(co, view.markers) }),
+    { q: 0, c: 0 }
+  );
+  return (
+    <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2.5 text-sm text-indigo-900">
+      <div className="flex items-center gap-1.5 font-semibold">
+        <Link2 className="w-4 h-4" /> Corte agrupado · {groupNo(view.groupId)}
+      </div>
+      <p className="mt-0.5 text-xs text-indigo-900/80">
+        Las órdenes se planean y verifican juntas: tallas y piezas sumadas. Al verificar una marcada, cada orden recibe la parte que le asignó el planner.
+      </p>
+      <div className="mt-2 overflow-x-auto rounded-lg border border-indigo-200 bg-white">
+        <table className="w-full text-xs">
+          <thead className="bg-indigo-50 text-indigo-900/70">
+            <tr>
+              <th className="text-left font-medium px-2 py-1.5">Orden</th>
+              <th className="text-left font-medium px-2 py-1.5">Work order · PO</th>
+              <th className="text-left font-medium px-2 py-1.5">Color</th>
+              <th className="text-right font-medium px-2 py-1.5">Pedido</th>
+              <th className="text-right font-medium px-2 py-1.5">Cortado</th>
+              <th className="text-right font-medium px-2 py-1.5">Restante</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y text-gray-800">
+            {view.members.map((co) => {
+              const q = num(co.quantity);
+              const cancelled = co.status === "cancelled";
+              const c = cancelled ? 0 : memberCut(co, view.markers);
+              return (
+                <tr key={co.id} className={cancelled ? "text-gray-400 line-through" : ""}>
+                  <td className="px-2 py-1.5 font-mono font-semibold whitespace-nowrap">{cutNo(co)}</td>
+                  <td className="px-2 py-1.5 whitespace-nowrap">{[co.work_order_no, co.customer_po && `PO ${co.customer_po}`].filter(Boolean).join(" · ")}</td>
+                  <td className="px-2 py-1.5">{co.color || "—"}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums">{rnd(q)}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums font-semibold text-blue-700">{rnd(c)}</td>
+                  <td className={`px-2 py-1.5 text-right tabular-nums ${q - c > 0 ? "text-amber-600" : "text-green-600"}`}>{rnd(Math.max(q - c, 0))}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+          <tfoot className="bg-indigo-50/60 font-semibold">
+            <tr>
+              <td className="px-2 py-1.5" colSpan={3}>Total del grupo</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{rnd(tot.q)}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums text-blue-700">{rnd(tot.c)}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{rnd(Math.max(tot.q - tot.c, 0))}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function VerifyPill({ markers, status, compact = false }) {
   const { total, verified, pending } = markerVerification(markers);
   if (total === 0) return null;

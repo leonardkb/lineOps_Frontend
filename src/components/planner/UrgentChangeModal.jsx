@@ -58,11 +58,14 @@ export default function UrgentChangeModal({
   const [error, setError] = useState(null);
   // Saldos de días pasados elegidos para la orden destino: "linea|yyyy-MM-dd".
   const [pickedBal, setPickedBal] = useState(() => new Set());
+  // Casillas FUTURAS de la orden destino de las que se adelantan piezas.
+  const [pickedFut, setPickedFut] = useState(() => new Set());
 
   // Opciones del servidor: órdenes del mismo estilo/cliente y saldos de días
   // pasados (6 meses). No dependen de lo que el tablero tenga cargado.
   const [srvOrders, setSrvOrders] = useState(null);   // null = cargando / sin datos
   const [srvBal, setSrvBal] = useState(null);
+  const [srvFut, setSrvFut] = useState([]);           // casillas futuras (mañana en adelante)
   const [loadingOpts, setLoadingOpts] = useState(true);
   useEffect(() => {
     let off = false;
@@ -74,9 +77,11 @@ export default function UrgentChangeModal({
     Promise.all([
       get(`/api/line-assignments/urgent-options?assignmentId=${a.id}`),
       get(`/api/line-assignments/day-balances?onlyPending=1&from=${from}&to=${to}`),
-    ]).then(([o, b]) => {
+      get(`/api/line-assignments/urgent-future-cells?days=180`),
+    ]).then(([o, b, f]) => {
       if (off) return;
       if (o?.success) setSrvOrders(o.sameStyleOrders || []);
+      if (f?.success) setSrvFut(f.rows || []);
       if (b?.success && b.resolved !== false) {
         setSrvBal((b.rows || []).filter((r) => r.is_past !== false && Number(r.balance) > 0));
       }
@@ -101,6 +106,29 @@ export default function UrgentChangeModal({
         && !(String(r.line_no) === String(a.line_no) && String(r.assigned_date).slice(0, 10) === srcDay))
       .sort((x, y) => String(x.assigned_date).localeCompare(String(y.assigned_date)));
   const balanceOfWo = (woId) => balRowsOf(woId).reduce((t, r) => t + (Number(r.balance) || 0), 0);
+  // ---- casillas futuras de la orden destino (para adelantar piezas) ------
+  const futKey = (r) => `${r.line_no}|${String(r.assigned_date).slice(0, 10)}`;
+  const futRowsOf = (woId) =>
+    srvFut
+      .filter((r) => Number(r.work_order_id) === Number(woId) && Number(r.assigned) > 0
+        && !(String(r.line_no) === String(a.line_no) && String(r.assigned_date).slice(0, 10) === srcDay))
+      // Las más lejanas primero: adelantarlas mueve menos el plan cercano.
+      .sort((x, y) => String(y.assigned_date).localeCompare(String(x.assigned_date)) || String(x.line_no).localeCompare(String(y.line_no)));
+  const futureOfWo = (woId) => futRowsOf(woId).reduce((t, r) => t + (Number(r.assigned) || 0), 0);
+  // Marca casillas futuras (de la más lejana a la más cercana) hasta cubrir lo
+  // que falta después de lo libre y los saldos.
+  const autoPickFuture = (woId, have) => {
+    const next = new Set();
+    let h = have;
+    for (const r of futRowsOf(woId)) {
+      if (h >= movable) break;
+      next.add(futKey(r));
+      h += Number(r.assigned) || 0;
+    }
+    setPickedFut(next);
+    return h;
+  };
+
   // Capturó producción sin ligar la orden: el saldo puede ser falso.
   const suspicious = (r) => !r.run_linked && Number(r.runs_on_day) > 0;
   // Marca saldos (del más viejo al más nuevo, sin los dudosos) hasta cubrir
@@ -170,6 +198,7 @@ export default function UrgentChangeModal({
     ? colorChoices.find((c) => c.color === newColor && c.woId === (targetId ?? srcWo?.id)) || null
     : null;
   const pickColorChoice = (c) => {
+    setPickedFut(new Set());
     setTargetId(c.own ? null : c.woId);
     setNewColor(c.color);
     const have = autoPickBalances(c.woId, c.free);
@@ -189,21 +218,22 @@ export default function UrgentChangeModal({
     const q = query.trim().toLowerCase();
     return workOrders
       .filter((w) => w.id !== a.work_order_id && !["completed", "cancelled"].includes(w.status))
-      .map((w) => ({ w, free: Math.max(targetOf(w) - assignedFor(w.id), 0), bal: balanceOfWo(w.id) }))
-      .filter(({ free, bal }) => free > 0 || bal > 0)
+      .map((w) => ({ w, free: Math.max(targetOf(w) - assignedFor(w.id), 0), bal: balanceOfWo(w.id), fut: futureOfWo(w.id) }))
+      .filter(({ free, bal, fut }) => free > 0 || bal > 0 || fut > 0)
       .filter(({ w }) => !q || [w.work_order_no, w.style_code, w.estilo, w.style_description, w.customer_name, w.customer_po]
         .some((v) => String(v || "").toLowerCase().includes(q)))
       .slice(0, 40);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workOrders, assignments, query, a.work_order_id, balSource]);
+  }, [workOrders, assignments, query, a.work_order_id, balSource, srvFut]);
 
-  const switchMode = (m) => { setMode(m); setNewColor(""); setTargetId(null); setPickedBal(new Set()); setError(null); };
+  const switchMode = (m) => { setMode(m); setNewColor(""); setTargetId(null); setPickedBal(new Set()); setPickedFut(new Set()); setError(null); };
   const pickTarget = (id) => {
     setTargetId(id);
     const w = workOrders.find((x) => x.id === id);
     const opts = colorsOf(w);
     setNewColor(opts.length === 1 ? opts[0].color : "");
-    const have = autoPickBalances(id, Math.max(targetOf(w) - assignedFor(id), 0));
+    const haveBal = autoPickBalances(id, Math.max(targetOf(w) - assignedFor(id), 0));
+    const have = autoPickFuture(id, haveBal);
     setQty(String(Math.max(Math.min(movable, have), 0)));
     setError(null);
   };
@@ -246,7 +276,17 @@ export default function UrgentChangeModal({
   const baseFree = mode === "color"
     ? (pickedChoice ? pickedChoice.free : null)
     : (targetWo ? Math.max(targetOf(targetWo) - assignedFor(targetWo.id), 0) : null);
-  const available = baseFree == null ? null : Math.floor(baseFree + pickedSum);
+  // Días futuros: sólo en cambio de estilo.
+  const futRows = mode === "style" && targetId != null ? futRowsOf(targetId) : [];
+  const pickedFutRows = futRows.filter((r) => pickedFut.has(futKey(r)));
+  const pickedFutSum = pickedFutRows.reduce((t, r) => t + (Number(r.assigned) || 0), 0);
+  const available = baseFree == null ? null : Math.floor(baseFree + pickedSum + pickedFutSum);
+  // Lo que de verdad se quita del plan futuro (el servidor toma sólo lo que falta).
+  const futTake = Math.max(Math.min(pickedFutSum, Math.floor(Number(qty) || 0) - (baseFree || 0) - pickedSum), 0);
+  const toggleFut = (r) => {
+    const k = futKey(r);
+    setPickedFut((prev) => { const n = new Set(prev); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  };
   const toggleBal = (r) => {
     const k = balKey(r);
     setPickedBal((prev) => { const n = new Set(prev); n.has(k) ? n.delete(k) : n.add(k); return n; });
@@ -271,6 +311,7 @@ export default function UrgentChangeModal({
           newColor: newColor || null,
           newWorkOrderId: targetId ?? undefined,
           balanceCells: pickedRows.map((r) => ({ lineNo: r.line_no, date: String(r.assigned_date).slice(0, 10) })),
+          futureCells: pickedFutRows.map((r) => ({ lineNo: r.line_no, date: String(r.assigned_date).slice(0, 10) })),
           quantity: qtyNum,
           reason: reason.trim(),
           sendToLines,
@@ -420,14 +461,15 @@ export default function UrgentChangeModal({
                     className="w-full pl-8 pr-2 py-2 border rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500" />
                 </div>
                 <div className="mt-2 space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                  {candidates.length === 0 && <div className="text-gray-500 px-1">Ninguna orden con piezas libres o saldo de días pasados coincide.</div>}
-                  {candidates.map(({ w, free, bal }) => (
+                  {candidates.length === 0 && <div className="text-gray-500 px-1">Ninguna orden con piezas libres, saldo de días pasados o plan en días futuros coincide.</div>}
+                  {candidates.map(({ w, free, bal, fut }) => (
                     <button key={w.id} onClick={() => pickTarget(w.id)}
                       className={`w-full text-left rounded-xl border px-3 py-2 transition-colors ${targetId === w.id ? "border-orange-600 bg-orange-50 ring-1 ring-orange-600" : "border-gray-200 bg-white hover:border-gray-400"}`}>
                       <div className="flex justify-between gap-2">
                         <span className="font-semibold text-gray-900 truncate">{w.work_order_no}</span>
                         <span className="text-gray-500 shrink-0 tabular-nums">
                           {fmt(free)} libres{bal > 0 && <span className="text-amber-700"> · +{fmt(bal)} saldo</span>}
+                          {fut > 0 && <span className="text-sky-700"> · {fmt(fut)} en días futuros</span>}
                         </span>
                       </div>
                       <div className="text-gray-500 truncate">{w.style_code || w.estilo || "—"} · {w.style_description} · {w.customer_name}</div>
@@ -480,6 +522,34 @@ export default function UrgentChangeModal({
                 </div>
               </section>
             )}
+
+            {mode === "style" && futRows.length > 0 && (
+              <section>
+                <H hint={workOrders.find((w) => w.id === targetId)?.work_order_no}>Adelantar de días futuros</H>
+                <p className="text-gray-500 mb-1.5">
+                  Se quitan de esas casillas sólo las piezas que falten (de la más lejana a la más cercana); lo demás se queda donde está.
+                </p>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {futRows.map((r) => {
+                    const k = futKey(r);
+                    const d = String(r.assigned_date).slice(0, 10);
+                    const on = pickedFut.has(k);
+                    return (
+                      <label key={k} className={`flex items-start gap-2.5 rounded-xl border px-3 py-2 cursor-pointer bg-white hover:border-sky-400 ${on ? "border-sky-500 bg-sky-50 ring-1 ring-sky-500" : "border-gray-200"}`}>
+                        <input type="checkbox" className="mt-0.5 accent-orange-600" checked={on} onChange={() => toggleFut(r)} />
+                        <span className="flex-1 min-w-0">
+                          <span className="flex items-baseline justify-between gap-2">
+                            <span className="text-gray-900 font-semibold">{d.slice(8)}/{d.slice(5, 7)} · Línea {r.line_no}{(r.colors || []).length ? ` · ${r.colors.join(", ")}` : ""}</span>
+                            <span className="text-sky-800 font-bold tabular-nums shrink-0">{fmt(r.assigned)} pzas</span>
+                          </span>
+                          <span className="block text-gray-400">planeadas{r.sent ? " · ya enviada a la línea" : ""}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
           </div>
 
           {/* Derecha: resumen y confirmación */}
@@ -506,7 +576,7 @@ export default function UrgentChangeModal({
                       <span className="text-[14px] font-bold text-orange-800 shrink-0">{newColor || "—"}</span>
                     </div>
                     <div className="text-orange-800 tabular-nums">
-                      {mode === "style" ? `Hasta ${fmt(qtyNum)} pzas` : `${fmt(qtyNum)} pzas`}{pickedSum > 0 ? ` · ${fmt(pickedSum)} de saldos` : ""}
+                      {mode === "style" ? `Hasta ${fmt(qtyNum)} pzas` : `${fmt(qtyNum)} pzas`}{pickedSum > 0 ? ` · ${fmt(pickedSum)} de saldos` : ""}{futTake > 0 ? ` · ${fmt(futTake)} adelantadas` : ""}
                     </div>
                     {mode === "style" && (
                       <div className="text-[11px] text-gray-500">
@@ -544,8 +614,8 @@ export default function UrgentChangeModal({
               {available != null && (
                 <div className={`mt-1 text-[11px] ${qtyNum > available ? "text-rose-700" : "text-gray-500"}`}>
                   Disponible en la orden destino: <span className="font-semibold">{fmt(available)} pzas</span>
-                  {pickedSum > 0 && ` (${fmt(baseFree)} libres + ${fmt(pickedSum)} de saldos)`}
-                  {qtyNum > available && " · marque más saldos o baje la cantidad."}
+                  {(pickedSum > 0 || pickedFutSum > 0) && ` (${fmt(baseFree)} libres${pickedSum > 0 ? ` + ${fmt(pickedSum)} de saldos` : ""}${pickedFutSum > 0 ? ` + ${fmt(pickedFutSum)} de días futuros` : ""})`}
+                  {qtyNum > available && " · marque más saldos o días futuros, o baje la cantidad."}
                 </div>
               )}
             </section>
@@ -577,7 +647,7 @@ export default function UrgentChangeModal({
               mode === "style" && !targetId ? "Elija la orden" : "",
               (mode === "color" || (targetId && needsColor)) && !newColor ? "Elija el color" : "",
               !(qtyNum > 0 && qtyNum <= movable) ? `Piezas entre 1 y ${movable}` : "",
-              available != null && qtyNum > available ? `Sólo hay ${available} disponibles: marque saldos` : "",
+              available != null && qtyNum > available ? `Sólo hay ${available} disponibles: marque saldos o días futuros` : "",
               reason.trim().length < 5 ? "Motivo de al menos 5 caracteres" : "",
             ].filter(Boolean).join(" · ")}
             className="px-4 py-2 text-[12px] font-semibold bg-orange-600 text-white rounded-lg hover:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5">

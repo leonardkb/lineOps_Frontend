@@ -14,17 +14,22 @@
 // «Con lista» — reserve the container of a roll before it arrives: select
 //   requested rolls in the table and CLICK a container on the map, or let
 //   «Llenar automáticamente» spread them over a division.
+// «Mover rollos» — move rolls from one container to another with the scanner:
+//   scan the DESTINATION container (F12) or its spot (A05), then scan rolls;
+//   each one moves there right away and can be undone from the list. On the
+//   map, clicking a spot takes its container as the destination. Without a
+//   scanner, open a container on the map and use its «Mover rollos» button.
 // Right: the yard map. With no rolls selected, click a spot to place, move,
 // swap or remove its container. «Colocar contenedores» places a whole series
 // (F01…F30 on A01…A30) in one step.
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   MapPin, RefreshCw, Plus, Trash2, Container, Wand2, XCircle, MousePointerClick, MoreHorizontal,
-  LayoutGrid, MoveRight, Search, ScanLine, List, CheckCircle2, AlertCircle, ArrowLeftRight,
+  LayoutGrid, MoveRight, Search, ScanLine, List, CheckCircle2, AlertCircle, ArrowLeftRight, Undo2,
 } from "lucide-react";
 import FabricYardMap from "./FabricYardMap";
 import {
-  api, post, del, num, cx, beep, vibrate, Card, CardHeader, Button, PageHeader, SegTabs, SearchInput,
+  api, post, del, num, cx, beep, vibrate, Card, CardHeader, Button, PageHeader, SegTabs, SearchInput, ScanBox,
   RollTable, ActionBar, LocationPicker, EmptyState, Modal, Field, inputCls, locationText,
   useSelection, useToast, useConfirm, notifyChange, Banner,
 } from "./fabricShared";
@@ -40,6 +45,52 @@ const normBox = (v) => {
   const m = /^([A-Z]+)(\d+)$/.exec(t);
   return m ? `${m[1]}${m[2].padStart(2, "0")}` : t;
 };
+
+// Phone width, decided in JS (same reason as in FabricYardMap: the layout must
+// not depend on the project's Tailwind breakpoints).
+function useIsPhone(max = 767) {
+  const get = () => (typeof window === "undefined" ? false : window.innerWidth <= max);
+  const [phone, setPhone] = useState(get);
+  useEffect(() => {
+    const on = () => setPhone(get());
+    window.addEventListener("resize", on);
+    window.addEventListener("orientationchange", on);
+    return () => { window.removeEventListener("resize", on); window.removeEventListener("orientationchange", on); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return phone;
+}
+
+const MODES = [
+  { key: "map", label: "Mapa", short: "Mapa", icon: LayoutGrid },
+  { key: "scan", label: "Con escáner", short: "Escáner", icon: ScanLine },
+  { key: "move", label: "Mover rollos", short: "Mover", icon: ArrowLeftRight },
+  { key: "list", label: "Con lista", short: "Lista", icon: List },
+];
+
+// Phone: the four modes as one full-width row of equal buttons (never wider
+// than the screen).
+function PhoneModeTabs({ value, onChange }) {
+  return (
+    <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 w-full" role="tablist" aria-label="Modo">
+      {MODES.map((m) => {
+        const on = m.key === value;
+        return (
+          <button
+            key={m.key}
+            role="tab"
+            aria-selected={on}
+            onClick={() => onChange(m.key)}
+            className={cx("min-w-0 flex flex-col items-center gap-0.5 rounded-lg px-1 py-1.5 text-xs font-medium transition",
+              on ? "bg-white text-slate-900 shadow-sm" : "text-slate-500")}
+          >
+            <m.icon className="w-4 h-4" />
+            <span className="truncate max-w-full">{m.short}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 const spotUsed = (l) => Number(l.stored || 0) + Number(l.reserved || 0);
 const spotFree = (l) => (l.capacity != null ? Math.max(0, l.capacity - spotUsed(l)) : null);
@@ -61,6 +112,7 @@ export default function FabricLocations({ onNavigate = () => {} }) {
   const [catalog, setCatalog] = useState({ count: 80, first: "F01", last: "F80", prefix: "F" });
   const [boxesOpen, setBoxesOpen] = useState(false);
   const [bindSpotId, setBindSpotId] = useState(null); // «Con escáner»: spot scanned, waiting for its container
+  const [moveBoxId, setMoveBoxId] = useState(null);   // «Mover rollos»: destination container
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState("");
@@ -70,6 +122,7 @@ export default function FabricLocations({ onNavigate = () => {} }) {
   const [seriesFor, setSeriesFor] = useState(null); // division or true
   const [spotOpen, setSpotOpen] = useState(null);   // { spot, division }
   const { sel, toggle, setAll, clear } = useSelection();
+  const phone = useIsPhone();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -186,21 +239,39 @@ export default function FabricLocations({ onNavigate = () => {} }) {
   ];
 
   return (
-    <div className={mode === "list" ? "space-y-6" : "space-y-3"}>
-      <PageHeader
-        title="Ubicaciones"
-        subtitle={mode !== "list"
-          ? null
-          : "Reserve el contenedor de cada rollo antes de que llegue. Seleccione rollos y haga clic en un contenedor del mapa."}
-        actions={
-          <>
-            <SegTabs value={mode} onChange={setMode} tabs={[{ key: "map", label: "Mapa", icon: LayoutGrid }, { key: "scan", label: "Con escáner", icon: ScanLine }, { key: "list", label: "Con lista", icon: List }]} />
-            <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={load}>Actualizar</Button>
-            {divisions.length > 0 && <Button variant="secondary" icon={LayoutGrid} onClick={() => setSeriesFor(true)} className={mode !== "list" ? "hidden md:inline-flex" : ""}>Colocar contenedores</Button>}
-            <Button variant="dark" icon={Plus} onClick={() => setNewOpen(true)} className={mode !== "list" ? "hidden md:inline-flex" : ""}>Nueva división</Button>
-          </>
-        }
-      />
+    <div className={cx("min-w-0 max-w-full", mode === "list" ? "space-y-6" : "space-y-3")}>
+      {phone ? (
+        // Phone: title + refresh on one line, the modes below, setup buttons
+        // only in «Con lista» (on the map they are on the spot / division menus).
+        <div className="space-y-3">
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 flex-1 min-w-0 truncate">Ubicaciones</h1>
+            <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={load} aria-label="Actualizar" title="Actualizar" className="px-2.5" />
+          </div>
+          <PhoneModeTabs value={mode} onChange={setMode} />
+          {mode === "list" && (
+            <div className="grid grid-cols-2 gap-2">
+              {divisions.length > 0 && <Button variant="secondary" icon={LayoutGrid} onClick={() => setSeriesFor(true)} className="min-w-0">Colocar</Button>}
+              <Button variant="dark" icon={Plus} onClick={() => setNewOpen(true)} className={cx("min-w-0", !divisions.length && "col-span-2")}>Nueva división</Button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <PageHeader
+          title="Ubicaciones"
+          subtitle={mode !== "list"
+            ? null
+            : "Reserve el contenedor de cada rollo antes de que llegue. Seleccione rollos y haga clic en un contenedor del mapa."}
+          actions={
+            <>
+              <SegTabs value={mode} onChange={setMode} tabs={MODES} />
+              <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={load}>Actualizar</Button>
+              {divisions.length > 0 && <Button variant="secondary" icon={LayoutGrid} onClick={() => setSeriesFor(true)}>Colocar contenedores</Button>}
+              <Button variant="dark" icon={Plus} onClick={() => setNewOpen(true)}>Nueva división</Button>
+            </>
+          }
+        />
+      )}
 
       {(() => {
         const off = divisions.filter((d) => (d.locations || []).length !== spotsPer);
@@ -231,6 +302,15 @@ export default function FabricLocations({ onNavigate = () => {} }) {
             onSaved={load}
           />
         )}
+        {/* «Mover rollos»: destination container, then roll after roll */}
+        {mode === "move" && (
+          <RollMoveScanner
+            allSpots={allSpots}
+            boxId={moveBoxId}
+            setBoxId={setMoveBoxId}
+            onSaved={load}
+          />
+        )}
         <FabricYardMap
           divisions={divisions}
           unplaced={unplaced}
@@ -242,8 +322,13 @@ export default function FabricLocations({ onNavigate = () => {} }) {
             setBindSpotId(spot?.id ?? null);
             setMode("scan");
           }}
-          highlight={mode === "scan" ? bindSpotId : null}
-          onSpotClick={mode === "scan" ? (spot) => setBindSpotId(spot.id) : null}
+          highlight={mode === "scan" ? bindSpotId
+            : mode === "move" ? allSpots.find((l) => moveBoxId != null && String(l.box_id) === String(moveBoxId))?.id ?? null
+            : null}
+          onSpotClick={mode === "scan" ? (spot) => setBindSpotId(spot.id)
+            : mode === "move" ? (spot) => { if (spot.box_id) setMoveBoxId(spot.box_id); }
+            : null}
+          onChanged={load}
         />
         </>
       ) : (
@@ -591,6 +676,150 @@ function BindScanner({ allSpots, boxIndex, unplaced = [], spotId, setSpotId, onS
               title={x.displaced ? `${x.displaced} quedó sin lugar` : undefined}>
               {x.box}<MoveRight className="w-3 h-3 text-slate-400" />{x.spot}
               {x.displaced && <AlertCircle className="w-3 h-3 text-amber-600" />}
+            </span>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// «Mover rollos»: move rolls from their container to another one.
+//   1. Scan the destination container (F12) — or its spot (A05).
+//   2. Scan the rolls: each one is moved there at once (POST /rolls/move-scan).
+// Scanning another container/spot at any time changes the destination. Every
+// move is listed with where the roll came from and can be undone.
+// ---------------------------------------------------------------------------
+function RollMoveScanner({ allSpots, boxId, setBoxId, onSaved }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);   // { n, kind: "ok" | "dup" | "err" | "info", text, sub }
+  const [log, setLog] = useState([]);     // moves of this session, newest first
+  const [undoing, setUndoing] = useState(null);
+
+  // The destination as it is on the map now (counts stay fresh after reloads).
+  const spot = boxId != null ? allSpots.find((l) => String(l.box_id) === String(boxId)) || null : null;
+  const dest = spot ? { id: spot.box_id, code: spot.box_code, spot: spot.code, used: spotUsed(spot), cap: spot.capacity } : null;
+
+  const say = (kind, text, sub = null) => {
+    if (kind === "ok") { beep("ok"); vibrate(60); }
+    else if (kind === "err") { beep("err"); vibrate([200, 100, 200]); }
+    else { beep(kind === "dup" ? "dup" : "ok"); vibrate(40); }
+    setMsg({ n: Date.now(), kind, text, sub });
+  };
+
+  const onScan = async (raw) => {
+    setBusy(true);
+    try {
+      const d = await post("/rolls/move-scan", { raw, boxId: dest?.id ?? boxId });
+      if (d.kind === "box") {
+        setBoxId(d.box.id);
+        const used = Number(d.box.stored || 0) + Number(d.box.reserved || 0);
+        say("info", `Destino: ${d.box.code} (${d.box.location_code})`,
+          `${used}${d.box.capacity != null ? `/${d.box.capacity}` : ""} rollos. Ahora escanee los rollos que entran.`);
+        return;
+      }
+      if (d.kind === "roll") {
+        const r = d.roll;
+        if (d.duplicate) return say("dup", `${r.roll_no} ya está en ${d.box.code}`, "Sin cambios.");
+        const fromText = d.from.box_code ? `${d.from.box_code}${d.from.location_code ? ` (${d.from.location_code})` : ""}` : "sin contenedor";
+        say("ok", `${r.roll_no}: ${d.from.box_code || "—"} → ${d.box.code}`,
+          `${Number(d.box.stored || 0) + Number(d.box.reserved || 0)}${d.box.capacity != null ? `/${d.box.capacity}` : ""} rollos en ${d.box.code}.`);
+        setLog((prev) => [{ n: Date.now(), roll: r, from: d.from, fromText, to: d.box.code }, ...prev].slice(0, 50));
+        notifyChange();
+        await onSaved();
+      }
+    } catch (e) {
+      say("err", e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const undo = async (x) => {
+    if (!x.from.box_id) return;
+    setUndoing(x.n);
+    try {
+      await post("/rolls/assign-location", { ids: [x.roll.id], boxId: x.from.box_id });
+      setLog((prev) => prev.map((y) => (y.n === x.n ? { ...y, undone: true } : y)));
+      toast({ kind: "ok", text: `${x.roll.roll_no} regresó a ${x.from.box_code}.` });
+      notifyChange();
+      await onSaved();
+    } catch (e) { toast({ kind: "err", text: e.message }); }
+    finally { setUndoing(null); }
+  };
+
+  const chip = (on, done) => cx(
+    "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm ring-1 whitespace-nowrap",
+    on ? "bg-indigo-50 text-indigo-700 ring-indigo-300" : done ? "bg-emerald-50 text-emerald-700 ring-emerald-200" : "bg-slate-50 text-slate-400 ring-slate-200"
+  );
+  const tone = msg && (msg.kind === "ok" ? "bg-emerald-50 text-emerald-800 ring-emerald-200"
+    : msg.kind === "err" ? "bg-red-50 text-red-700 ring-red-200"
+    : msg.kind === "dup" ? "bg-amber-50 text-amber-800 ring-amber-200" : "bg-indigo-50 text-indigo-800 ring-indigo-200");
+  const Icon = msg && (msg.kind === "ok" ? CheckCircle2 : msg.kind === "err" || msg.kind === "dup" ? AlertCircle : Container);
+  const moved = log.filter((x) => !x.undone).length;
+
+  return (
+    <Card className="p-3 sm:p-4 space-y-3">
+      <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className={chip(!dest, !!dest)}>
+            <Container className="w-3.5 h-3.5" />
+            {dest ? <><b className="font-mono">{dest.code}</b><span className="text-xs opacity-75">· {dest.spot} · {dest.used}{dest.cap != null ? `/${dest.cap}` : ""}</span></> : "Destino"}
+          </span>
+          <MoveRight className="w-4 h-4 text-slate-300" />
+          <span className={chip(!!dest, false)}>
+            <ArrowLeftRight className="w-3.5 h-3.5" /> Rollos{moved ? ` · ${moved}` : ""}
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2 flex-1 min-w-0">
+          <div className="flex-1 min-w-0">
+            <ScanBox
+              onScan={onScan}
+              busy={busy}
+              placeholder={dest ? `Escanee los rollos que entran en ${dest.code}…` : "Escanee el contenedor de destino (F12) o su lugar (A05)…"}
+            />
+          </div>
+          {dest && (
+            <Button variant="secondary" icon={XCircle} onClick={() => { setBoxId(null); setMsg(null); }} title="Elegir otro contenedor de destino">
+              <span className="hidden sm:inline">Otro destino</span>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {msg ? (
+        <div key={msg.n} role="status" aria-live="assertive" className={cx("rounded-xl px-3 py-2.5 ring-1 flex items-center gap-2.5 fab-pop", tone)}>
+          <Icon className="w-5 h-5 shrink-0" />
+          <div className="min-w-0 text-sm">
+            <span className="font-semibold text-base">{msg.text}</span>
+            {msg.sub && <span className="opacity-80"> — {msg.sub}</span>}
+          </div>
+        </div>
+      ) : (
+        <div className="text-xs text-slate-500 px-1">
+          Escanee el contenedor a donde van los rollos (o toque su lugar en el mapa) y después cada rollo. Cada rollo se mueve en cuanto se escanea.
+        </div>
+      )}
+
+      {log.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-slate-500 mr-1">Movidos ({moved}):</span>
+          {log.map((x) => (
+            <span key={x.n} className={cx("inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono",
+              x.undone ? "bg-slate-50 text-slate-400 line-through" : "bg-slate-100 text-slate-700")}
+              title={`${x.roll.roll_no}: ${x.fromText} → ${x.to}`}>
+              {x.roll.roll_no}
+              <span className="text-slate-400">{x.from.box_code || "—"}</span>
+              <MoveRight className="w-3 h-3 text-slate-400" />{x.to}
+              {!x.undone && x.from.box_id && (
+                <button onClick={() => undo(x)} disabled={undoing === x.n}
+                  className="ml-0.5 p-0.5 rounded text-slate-400 hover:text-indigo-700 hover:bg-white disabled:opacity-50"
+                  aria-label={`Regresar ${x.roll.roll_no} a ${x.from.box_code}`} title={`Regresar a ${x.from.box_code}`}>
+                  <Undo2 className="w-3 h-3" />
+                </button>
+              )}
             </span>
           ))}
         </div>

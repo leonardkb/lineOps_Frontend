@@ -433,7 +433,15 @@ export default function SkyrinaDashboard({ embedded = false } = {}) {
   const [productionEnded, setProductionEnded] = useState(false);
   
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [countdown, setCountdown] = useState(300);
+  // Auto-refresh period in seconds (was 300 = 5 min).
+  const REFRESH_SECONDS = 5;
+  const [countdown, setCountdown] = useState(REFRESH_SECONDS);
+  const countdownRef = useRef(REFRESH_SECONDS);
+  const fetchInFlightRef = useRef(false);
+  const resetCountdown = () => {
+    countdownRef.current = REFRESH_SECONDS;
+    setCountdown(REFRESH_SECONDS);
+  };
   const [lastRefreshed, setLastRefreshed] = useState(new Date());
 
   // --- embedded layout: fill the rest of the window, never scroll the page ---
@@ -506,18 +514,17 @@ export default function SkyrinaDashboard({ embedded = false } = {}) {
   }, [date]);
 
   useEffect(() => {
-    let timer;
-    if (autoRefresh && date) {
-      timer = setInterval(() => {
-        setCountdown(prev => {
-          if (prev <= 1) {
-            refreshData();
-            return 300;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    }
+    if (!autoRefresh || !date) return undefined;
+    // The fetch is triggered outside the state updater: updaters must stay pure
+    // (React StrictMode runs them twice, which would double every refresh).
+    const timer = setInterval(() => {
+      countdownRef.current -= 1;
+      if (countdownRef.current <= 0) {
+        countdownRef.current = REFRESH_SECONDS;
+        refreshData();
+      }
+      setCountdown(countdownRef.current);
+    }, 1000);
     return () => clearInterval(timer);
   }, [autoRefresh, date]);
 
@@ -639,6 +646,10 @@ useEffect(() => {
 }, [lineData, date, productionEnded, summary]);
 
   const fetchDashboardData = async (selectedDate, isRefresh = false) => {
+    // With a 5 s cycle, skip a background refresh if the previous one hasn't
+    // returned yet, so slow responses don't pile up requests on the server.
+    if (isRefresh && fetchInFlightRef.current) return;
+    fetchInFlightRef.current = true;
     if (!isRefresh) setLoading(true);
     setError('');
     const token = localStorage.getItem('token');
@@ -659,6 +670,7 @@ useEffect(() => {
       console.error(err);
       setError('No se pudieron cargar los datos del panel.');
     } finally {
+      fetchInFlightRef.current = false;
       if (!isRefresh) setLoading(false);
     }
   };
@@ -672,18 +684,18 @@ useEffect(() => {
     setDate(newDate);
     fetchDashboardData(newDate, false);
     setRunDataMap({});
-    setCountdown(300);
+    resetCountdown();
   };
 
   const toggleAutoRefresh = () => {
     setAutoRefresh(!autoRefresh);
     if (!autoRefresh) {
-      setCountdown(300);
+      resetCountdown();
     }
   };
 
   const manualRefresh = () => {
-    setCountdown(300);
+    resetCountdown();
     refreshData();
   };
 

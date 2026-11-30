@@ -1,6 +1,8 @@
 // components/FabricWH/FabricDashboard.jsx
 // Almacén de Tela — Dashboard.
-//   • The roll life cycle as one connected flow (click a stage to work on it)
+//   • The roll life cycle as one connected flow (click a stage to work on it):
+//       En Skytex (esperando llegada) → Por escanear (lista de empaque cargada)
+//       → En inventario → En inspección
 //   • «Pendientes»: what needs doing now, each with its action (compact)
 //   • «Reservados»: rolls waiting to arrive, grouped by the container (and spot)
 //     reserved for them
@@ -19,9 +21,11 @@ import {
   todayStr, fmtTime, Banner, locationText, SearchInput, useRollDrawer,
 } from "./fabricShared";
 
+// skytex / toScan come from dashboard.flow (rolls still to arrive, split by
+// whether their packing list was loaded); the others from byStatus.
 const STAGES = [
-  { key: "requested", label: "En Skytex", hint: "Solicitados, sin contenedor asignado", icon: DownloadCloud, tab: "ubicaciones", tone: "amber" },
-  { key: "assigned", label: "Esperando llegada", hint: "Con contenedor reservado", icon: MapPin, tab: "recepcion", tone: "sky" },
+  { key: "skytex", label: "En Skytex", hint: "Esperando llegada", icon: DownloadCloud, tab: "solicitar", tone: "amber" },
+  { key: "toScan", label: "Por escanear", hint: "Lista de empaque cargada", icon: ScanLine, tab: "recepcion", tone: "sky" },
   { key: "in_stock", label: "En inventario", hint: "Guardados en contenedor", icon: Boxes, tab: "inventario", tone: "emerald" },
   { key: "at_inspection", label: "En inspección", hint: "Con el equipo de calidad", icon: Microscope, tab: "inspeccion", tone: "violet" },
 ];
@@ -76,6 +80,14 @@ export default function FabricDashboard({ onNavigate = () => {} }) {
   useEffect(() => { if (!loading) setReconVersion((v) => v + 1); }, [loading]);
 
   const s = (k) => d?.byStatus?.[k] || { rolls: 0, yards: 0 };
+  const add = (a, b) => ({ rolls: a.rolls + b.rolls, yards: a.yards + b.yards });
+  // Older servers have no «flow»: everything still to arrive counts as «En Skytex».
+  const flow = d?.flow || {
+    skytex: add(s("requested"), s("assigned")),
+    toScan: { rolls: 0, yards: 0 },
+    waitingBox: add(s("arrived"), s("temporary")),
+  };
+  const stage = (k) => (k === "skytex" || k === "toScan" ? flow[k] : s(k));
   let user = {};
   try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch { /* */ }
   const firstName = String(user.full_name || user.username || "").split(" ")[0];
@@ -86,10 +98,11 @@ export default function FabricDashboard({ onNavigate = () => {} }) {
     s("requested").rolls > 0 && { icon: MapPin, tone: "amber", text: `${num(s("requested").rolls)} rollo(s) en Skytex aún sin contenedor asignado`, action: "Asignar contenedor", tab: "ubicaciones" },
     d?.openInspectionRequests > 0 && { icon: Microscope, tone: "violet", text: `${d.openInspectionRequests} solicitud(es) de inspección por enviar`, action: "Preparar envío", tab: "inspeccion" },
     d?.aging?.rolls > 0 && { icon: Clock, tone: "red", text: `${num(d.aging.rolls)} rollo(s) llevan más de ${aging} días en inventario`, action: "Revisar devolución", tab: "devoluciones" },
-    s("assigned").rolls > 0 && { icon: ScanLine, tone: "sky", text: `${num(s("assigned").rolls)} rollo(s) por llegar con contenedor asignado`, action: "Ir a recepción", tab: "recepcion" },
+    flow.toScan.rolls > 0 && { icon: ScanLine, tone: "sky", text: `${num(flow.toScan.rolls)} rollo(s) con lista de empaque por escanear`, action: "Escanear rollos", tab: "recepcion" },
+    flow.waitingBox.rolls > 0 && { icon: Boxes, tone: "sky", text: `${num(flow.waitingBox.rolls)} rollo(s) escaneados esperan contenedor`, action: "Asignar a contenedor", tab: "recepcion" },
   ].filter(Boolean);
 
-  const maxStage = Math.max(1, ...STAGES.map((st) => s(st.key).rolls));
+  const maxStage = Math.max(1, ...STAGES.map((st) => stage(st.key).rolls));
   const dateLabel = new Date().toLocaleDateString("es-MX", { weekday: "long", day: "numeric", month: "long" });
 
   return (
@@ -110,7 +123,7 @@ export default function FabricDashboard({ onNavigate = () => {} }) {
         </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 md:gap-0 relative">
           {STAGES.map((st, i) => {
-            const v = s(st.key);
+            const v = stage(st.key);
             const T = TONE[st.tone];
             return (
               <div key={st.key} className="relative md:px-2 first:md:pl-0 last:md:pr-0">
@@ -141,6 +154,11 @@ export default function FabricDashboard({ onNavigate = () => {} }) {
           })}
         </div>
         <div className="mt-4 pt-4 border-t border-dashed border-slate-200 flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-500">
+          {flow.waitingBox.rolls > 0 && (
+            <button onClick={() => onNavigate("recepcion")} className="inline-flex items-center gap-1.5 hover:text-slate-800">
+              <Boxes className="w-4 h-4" /> Escaneados, esperando contenedor: <b className="text-slate-800 fab-tnum">{num(flow.waitingBox.rolls)}</b> ({num(flow.waitingBox.yards, 1)} yd)
+            </button>
+          )}
           <span className="inline-flex items-center gap-1.5"><Undo2 className="w-4 h-4" /> Devueltos a proveedor: <b className="text-slate-800 fab-tnum">{num(s("returned").rolls)}</b> ({num(s("returned").yards, 1)} yd)</span>
           <span>Solicitudes canceladas: <b className="text-slate-800 fab-tnum">{num(s("cancelled").rolls)}</b></span>
         </div>

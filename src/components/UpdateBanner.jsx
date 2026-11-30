@@ -1,6 +1,7 @@
 /* global __APP_VERSION__ */
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
+import { normalizeRole } from "../utils/roleHome";
 
 // How often to look for a new deployment
 const CHECK_MS = 5 * 60 * 1000;
@@ -15,15 +16,34 @@ const AUTO_RELOAD_DELAY_MS = 10 * 1000;
 // Remembers which versions this tab already reloaded for, so the bar never loops
 const RELOADED_KEY = "updateBanner:reloadedFor";
 
+// Returns { version, roles } or null. roles = roles affected by that deployment ([] = everyone).
 const fetchVersion = async (url) => {
   try {
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok) return null;
     const data = await res.json(); // throws if CloudFront returned index.html
-    return data?.version || null;
+    if (!data?.version) return null;
+    return { version: String(data.version), roles: Array.isArray(data.roles) ? data.roles : [] };
   } catch {
     return null;
   }
+};
+
+// Roles of the logged-in user (role and, for aliased roles like factory_director, actual_role)
+const myRoles = () => {
+  try {
+    const user = JSON.parse(localStorage.getItem("user") || "null");
+    return [user?.role, user?.actual_role].map(normalizeRole).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+// An update with no roles listed is for everyone; otherwise only for those roles.
+const appliesToMe = (roles) => {
+  if (!roles || roles.length === 0) return true;
+  const mine = myRoles();
+  return roles.map(normalizeRole).some((r) => mine.includes(r));
 };
 
 // Shows a bar asking the user to refresh when the frontend or the backend was redeployed.
@@ -51,18 +71,20 @@ export default function UpdateBanner() {
 
       // Frontend: compare the deployed build with the one running in this tab
       const front = await fetchVersion(`/version.json?t=${Date.now()}`);
-      if (FRONT_VERSION && front && front !== FRONT_VERSION) changed = true;
+      if (FRONT_VERSION && front && front.version !== FRONT_VERSION && appliesToMe(front.roles)) {
+        changed = true;
+      }
 
       // Backend: compare with the version seen when this tab first checked
       const back = await fetchVersion("/api/version");
       if (back) {
-        if (backendVersionRef.current === null) backendVersionRef.current = back;
-        else if (back !== backendVersionRef.current) changed = true;
+        if (backendVersionRef.current === null) backendVersionRef.current = back.version;
+        else if (back.version !== backendVersionRef.current && appliesToMe(back.roles)) changed = true;
       }
 
       if (!changed) return;
 
-      const seen = `${front}|${back}`;
+      const seen = `${front?.version}|${back?.version}`;
       seenRef.current = seen;
 
       // Already reloaded for exactly these versions: the server is serving a stale file.
@@ -75,8 +97,8 @@ export default function UpdateBanner() {
       if (alreadyReloaded) {
         console.warn("UpdateBanner: versions still differ after reloading; version.json is probably cached", {
           app: FRONT_VERSION,
-          versionJson: front,
-          backend: back,
+          versionJson: front?.version,
+          backend: back?.version,
         });
         return;
       }

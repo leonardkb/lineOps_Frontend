@@ -3,7 +3,7 @@
 // Search in every field, filter by container, show only aged rolls, group by
 // container / fabric / PO. Click a row for the roll's detail and history.
 // Selected rolls can be moved, sent to inspection (creates the request) or
-// exported.
+// exported. readOnly (CEO analytics): look and export only.
 import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Boxes, RefreshCw, Download, MoveRight, Clock, Ruler, Microscope, ChevronDown, Layers,
@@ -22,7 +22,7 @@ const GROUPS = {
   po: { label: "PO", key: (r) => r.po_number || "Sin PO" },
 };
 
-export default function FabricInventory({ onNavigate = () => {} }) {
+export default function FabricInventory({ onNavigate = () => {}, readOnly = false, initialStatus = "in_stock", initialAged = false }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [rolls, setRolls] = useState([]);
@@ -30,9 +30,9 @@ export default function FabricInventory({ onNavigate = () => {} }) {
   const [aging, setAging] = useState(30);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
-  const [status, setStatus] = useState("in_stock");
+  const [status, setStatus] = useState(initialStatus);
   const [containerId, setContainerId] = useState("");
-  const [onlyAged, setOnlyAged] = useState(false);
+  const [onlyAged, setOnlyAged] = useState(initialAged);
   const [groupBy, setGroupBy] = useState("none");
   const [collapsed, setCollapsed] = useState(() => new Set());
   const [target, setTarget] = useState(null);
@@ -42,7 +42,7 @@ export default function FabricInventory({ onNavigate = () => {} }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [r, c] = await Promise.all([api("/rolls?status=in_stock,at_inspection"), api("/containers")]);
+      const [r, c] = await Promise.all([api("/rolls?status=in_stock,at_inspection&limit=5000"), api("/containers")]);
       setRolls(r.rolls || []);
       setAging(r.agingDays || 30);
       setContainers(c.containers || []);
@@ -144,7 +144,7 @@ export default function FabricInventory({ onNavigate = () => {} }) {
       rows={rows}
       columns={columns}
       loading={loading}
-      selected={sel}
+      selected={readOnly ? null : sel}
       onToggle={toggle}
       onToggleAll={(on, ids) => setAll(ids, on)}
       canSelect={(r) => r.status === "in_stock"}
@@ -156,7 +156,7 @@ export default function FabricInventory({ onNavigate = () => {} }) {
           icon={Boxes}
           title={q || containerId || onlyAged ? "Ningún rollo coincide" : "El inventario está vacío"}
           text={q || containerId || onlyAged ? "Cambie la búsqueda o los filtros." : "Los rollos aparecen aquí al escanearlos en Recepción."}
-          action={!(q || containerId || onlyAged) && <Button onClick={() => onNavigate("recepcion")}>Ir a Recepción</Button>}
+          action={!readOnly && !(q || containerId || onlyAged) && <Button onClick={() => onNavigate("recepcion")}>Ir a Recepción</Button>}
         />
       }
     />
@@ -238,12 +238,12 @@ export default function FabricInventory({ onNavigate = () => {} }) {
         )}
       </Card>
 
-      <ActionBar count={sel.size} summary={`${num(sum(chosen, "yards"), 1)} yd`} onClear={clear}>
+      {!readOnly && <ActionBar count={sel.size} summary={`${num(sum(chosen, "yards"), 1)} yd`} onClear={clear}>
         <LocationPicker containers={containers} value={target} onChange={setTarget} emptyLabel="Mover a…" />
         <Button icon={MoveRight} disabled={!target} loading={busy} onClick={move}>Mover</Button>
         <Button variant="onDark" icon={Microscope} onClick={toInspection}>Pedir inspección</Button>
         <Button variant="onDark" icon={Download} onClick={() => exportCsv(chosen)}>Exportar</Button>
-      </ActionBar>
+      </ActionBar>}
     </div>
   );
 }

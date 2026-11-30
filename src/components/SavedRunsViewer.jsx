@@ -32,6 +32,23 @@ const formatRunDate = (dateStr) => {
   return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString();
 };
 
+// Lock: only runs from the last 14 days (or later) can be copied or deleted.
+// Kept in sync with COPY_WINDOW_DAYS in server1.js, which enforces it too.
+const COPY_WINDOW_DAYS = 14;
+
+// Compare calendar days as YYYY-MM-DD strings in the plant's local time, so a
+// DATE column isn't shifted by the UTC conversion (see formatRunDate).
+const isRunCopyable = (runDate) => {
+  const m = String(runDate || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return false;
+  const cutoff = new Date();
+  cutoff.setHours(0, 0, 0, 0);
+  cutoff.setDate(cutoff.getDate() - COPY_WINDOW_DAYS);
+  const pad = (n) => String(n).padStart(2, "0");
+  const cutoffStr = `${cutoff.getFullYear()}-${pad(cutoff.getMonth() + 1)}-${pad(cutoff.getDate())}`;
+  return `${m[1]}-${m[2]}-${m[3]}` >= cutoffStr;
+};
+
 // A run is unique per (line_no, run_date, style, color). `style` stays the plain
 // estilo (e.g. "DAMBOD01") and `color` is stored as its own field (e.g. "BLA"),
 // so two colors of the same style can coexist as separate runs. This helper only
@@ -151,6 +168,14 @@ const [bulkProgress, setBulkProgress] = useState({ done: 0, total: 0 });
 const handleDeleteRun = async () => {
   if (!runToDelete) return;
 
+  // Candado: no se pueden eliminar corridas de más de 2 semanas.
+  if (!isRunCopyable(runToDelete.run_date)) {
+    setMessage(`🔒 Solo se pueden eliminar corridas de los últimos ${COPY_WINDOW_DAYS} días.`);
+    setShowDeleteConfirm(false);
+    setRunToDelete(null);
+    return;
+  }
+
   setIsDeleting(true);
   setMessage("");
 
@@ -236,12 +261,14 @@ const toggleGroupSelection = (ids) => {
   });
 };
 
-// Seleccionar/deseleccionar todas las corridas visibles (filtradas)
+// Seleccionar/deseleccionar todas las corridas visibles (filtradas).
+// Las corridas bloqueadas (más de 2 semanas) nunca se seleccionan.
 const toggleSelectAll = (runs) => {
+  const unlocked = runs.filter((r) => isRunCopyable(r.run_date));
   setSelectedIds((prev) => {
-    const allSelected = runs.length > 0 && runs.every((r) => prev.has(r.id));
+    const allSelected = unlocked.length > 0 && unlocked.every((r) => prev.has(r.id));
     if (allSelected) return new Set();
-    return new Set(runs.map((r) => r.id));
+    return new Set(unlocked.map((r) => r.id));
   });
 };
 
@@ -657,6 +684,14 @@ const getRowsFromData = () => {
   const handleCopyRun = async () => {
     if (!copyDialog.run || !newDate) return;
 
+    // Candado: solo se pueden copiar corridas de las últimas 2 semanas.
+    if (!isRunCopyable(copyDialog.run.run_date)) {
+      setMessage(
+        `🔒 Solo se pueden copiar corridas de los últimos ${COPY_WINDOW_DAYS} días.`
+      );
+      return;
+    }
+
     // Sin orden de trabajo no se puede crear la línea: debe revisarse con el
     // planner para un cambio de estilo urgente.
     if (!selectedWorkOrderId) {
@@ -969,7 +1004,10 @@ const getRowsFromData = () => {
                       onClick={() => toggleSelectAll(filteredRuns)}
                       className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm hover:bg-gray-50"
                     >
-                      {filteredRuns.length > 0 && filteredRuns.every((r) => selectedIds.has(r.id))
+                      {filteredRuns.some((r) => isRunCopyable(r.run_date)) &&
+                      filteredRuns
+                        .filter((r) => isRunCopyable(r.run_date))
+                        .every((r) => selectedIds.has(r.id))
                         ? "Deseleccionar todo"
                         : "Seleccionar todo"}
                     </button>
@@ -1004,6 +1042,8 @@ const getRowsFromData = () => {
   const groupIds = group.ids;        // todas las corridas (una por color)
   const isMerged = group.count > 1;  // ¿varios colores bajo una tarjeta?
   const isSelected = groupIds.length > 0 && groupIds.every((id) => selectedIds.has(id));
+  // Candado de 2 semanas: corridas más viejas no se copian ni se eliminan.
+  const isLocked = !isRunCopyable(run.run_date);
   const colorLabel = group.colors.length ? ` (${group.colors.join(", ")})` : "";
   // SAM del grupo: si todos los colores comparten SAM se muestra uno; si no, se listan.
   const samLabel = group.sams.length
@@ -1022,9 +1062,10 @@ const getRowsFromData = () => {
   >
     <div
       className="flex-grow cursor-pointer"
-      onClick={() =>
-        selectMode ? toggleGroupSelection(groupIds) : handleSelectRun(run.id)
-      }
+      onClick={() => {
+        if (!selectMode) handleSelectRun(run.id);
+        else if (!isLocked) toggleGroupSelection(groupIds);
+      }}
     >
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2">
@@ -1032,9 +1073,11 @@ const getRowsFromData = () => {
             <input
               type="checkbox"
               checked={isSelected}
+              disabled={isLocked}
+              title={isLocked ? `Bloqueada: más de ${COPY_WINDOW_DAYS} días` : undefined}
               onChange={() => toggleGroupSelection(groupIds)}
               onClick={(e) => e.stopPropagation()}
-              className="h-4 w-4 rounded border-gray-300 text-red-600 focus:ring-red-500"
+              className="h-4 w-4 rounded border-gray-300 text-red-600 focus:ring-red-500 disabled:opacity-40 disabled:cursor-not-allowed"
             />
           )}
           <div className="font-semibold text-gray-900">{run.line_no}</div>
@@ -1082,26 +1125,50 @@ const getRowsFromData = () => {
           {confirmingId === run.id ? "Confirmando..." : "✅ Confirmar"}
         </button>
       )}
-      <button
-        onClick={(e) => {
-          e.stopPropagation();
-          setCopyDialog({ open: true, run });
-          setNewDate("");
-        }}
-        className="text-sm text-blue-600 hover:text-blue-800 font-medium"
-      >
-        📋 Copiar
-      </button>
-      <button
-        onClick={(e) => {
-          e.stopPropagation();
-          setRunToDelete({ ...run, _groupIds: groupIds });
-          setShowDeleteConfirm(true);
-        }}
-        className="text-sm text-red-600 hover:text-red-800 font-medium"
-      >
-        🗑️ Eliminar
-      </button>
+      {!isLocked ? (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            setCopyDialog({ open: true, run });
+            setNewDate("");
+          }}
+          className="text-sm text-blue-600 hover:text-blue-800 font-medium"
+        >
+          📋 Copiar
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled
+          onClick={(e) => e.stopPropagation()}
+          title={`Bloqueado: solo se pueden copiar corridas de los últimos ${COPY_WINDOW_DAYS} días`}
+          className="text-sm text-gray-400 font-medium cursor-not-allowed"
+        >
+          🔒 Copiar
+        </button>
+      )}
+      {!isLocked ? (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            setRunToDelete({ ...run, _groupIds: groupIds });
+            setShowDeleteConfirm(true);
+          }}
+          className="text-sm text-red-600 hover:text-red-800 font-medium"
+        >
+          🗑️ Eliminar
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled
+          onClick={(e) => e.stopPropagation()}
+          title={`Bloqueado: solo se pueden eliminar corridas de los últimos ${COPY_WINDOW_DAYS} días`}
+          className="text-sm text-gray-400 font-medium cursor-not-allowed"
+        >
+          🔒 Eliminar
+        </button>
+      )}
     </div>
     )}
   </div>
