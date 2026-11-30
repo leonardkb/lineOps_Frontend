@@ -638,7 +638,7 @@ export default function MerchantPage() {
         isRefreshing={isLoading}
       />
 
-      <main className="max-w-6xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-5 gap-6">
+      <main className="w-full max-w-[1920px] mx-auto px-6 2xl:px-10 py-8 grid grid-cols-1 lg:grid-cols-5 gap-6">
         {/* Left column */}
         <div className="lg:col-span-3 space-y-6">
           <SectionCard icon={Layers} title="1 · Tipo y modelo" subtitle="Género de la prenda y modelo">

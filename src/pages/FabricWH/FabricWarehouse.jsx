@@ -13,6 +13,7 @@
 //   /fabric-warehouse/ubicaciones   Ubicaciones
 //   /fabric-warehouse/inspeccion    Inspección
 //   /fabric-warehouse/devoluciones  Devoluciones
+//   /fabric-warehouse/auditoria     Auditoría
 //   /fabric-warehouse/reportes      Reportes
 import { useState, useEffect, useCallback } from "react";
 import { useParams, useNavigate, Navigate } from "react-router-dom";
@@ -28,6 +29,7 @@ import FabricInventory from "../../components/FabricWH/FabricInventory";
 import FabricInspection from "../../components/FabricWH/FabricInspection";
 import FabricSupplierReturns from "../../components/FabricWH/FabricSupplierReturns";
 import FabricReports from "../../components/FabricWH/FabricReports";
+import FabricAudit from "../../components/FabricWH/FabricAudit";
 
 export const FABRIC_BASE_PATH = "/fabric-warehouse";
 
@@ -39,6 +41,7 @@ const SECTIONS = {
   ubicaciones: FabricLocations,
   inspeccion: FabricInspection,
   devoluciones: FabricSupplierReturns,
+  auditoria: FabricAudit,
   reportes: FabricReports,
 };
 

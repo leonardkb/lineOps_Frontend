@@ -83,6 +83,10 @@ export default function SavedRunsViewer({ onBack }) {
   // Work orders assigned to the copied line for the chosen date
   const [copyWorkOrders, setCopyWorkOrders] = useState([]);
   const [selectedWorkOrderId, setSelectedWorkOrderId] = useState("");
+  // SAM que tendrá la copia (del historial real del estilo), para mostrarlo
+  // en el diálogo antes de copiar.
+  const [copySamPreview, setCopySamPreview] = useState(null);
+  const [loadingCopySam, setLoadingCopySam] = useState(false);
   const [loadingCopyWorkOrders, setLoadingCopyWorkOrders] = useState(false);
 
   // Date filter state
@@ -841,6 +845,40 @@ const getRowsFromData = () => {
       ).trim()
     : String(copyDialog.run?.color || "").trim();
 
+  // Consultar qué SAM usará la copia para el estilo elegido. Si el estilo
+  // cambia, el servidor toma el SAM de la última corrida real de ese estilo
+  // (en cualquier línea), no el SAM del estilo que corría en la línea origen.
+  useEffect(() => {
+    if (!copyDialog.open || !copyDialog.run || !duplicateStyle) {
+      setCopySamPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const loadSam = async () => {
+      setLoadingCopySam(true);
+      try {
+        const token = localStorage.getItem("token");
+        const params = new URLSearchParams({ style: duplicateStyle });
+        if (selectedWorkOrderId) params.set("workOrderId", String(selectedWorkOrderId));
+        if (newDate) params.set("date", normalizeDate(newDate));
+        const response = await fetch(
+          `/api/duplicate-run/${copyDialog.run.id}/sam-preview?${params.toString()}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        const data = await response.json();
+        if (!cancelled) setCopySamPreview(data.success ? data : null);
+      } catch (err) {
+        if (!cancelled) setCopySamPreview(null);
+      } finally {
+        if (!cancelled) setLoadingCopySam(false);
+      }
+    };
+    loadSam();
+    return () => {
+      cancelled = true;
+    };
+  }, [copyDialog.open, copyDialog.run?.id, duplicateStyle, selectedWorkOrderId, newDate]);
+
   // Colores (corridas) que comparten línea + fecha + estilo con la corrida
   // abierta. Cada color es su propia corrida; esta lista alimenta el selector
   // de color en la vista de operaciones para poder alternar entre ellos.
@@ -1276,6 +1314,42 @@ const getRowsFromData = () => {
                     color queda como una corrida distinta.
                   </span>
                 ) : null}
+
+                {/* SAM que usará la copia */}
+                <span className="block mt-2">
+                  {loadingCopySam ? (
+                    <span className="text-gray-500">Buscando SAM del estilo...</span>
+                  ) : copySamPreview ? (
+                    <>
+                      SAM:{" "}
+                      <span className="font-semibold text-gray-900">
+                        {Number(copySamPreview.samMinutes).toFixed(2)} min
+                      </span>
+                      {copySamPreview.samSource === "style_history" && (
+                        <span className="text-gray-500">
+                          {" "}(de línea {copySamPreview.samFromLine}, {copySamPreview.samFromDate})
+                        </span>
+                      )}
+                      {copySamPreview.samSource === "work_order" && (
+                        <span className="text-gray-500"> (de la orden de trabajo)</span>
+                      )}
+                      {copySamPreview.samSource === "source_fallback" && (
+                        <span className="block mt-1 text-amber-700">
+                          ⚠️ Este estilo no tiene SAM registrado; se usará el SAM de la
+                          corrida origen. Verifícalo después de copiar.
+                        </span>
+                      )}
+                      {copySamPreview.samSource !== "source_run" &&
+                        copySamPreview.samSource !== "source_fallback" &&
+                        Math.abs(copySamPreview.samMinutes - copySamPreview.sourceSam) > 0.001 && (
+                          <span className="block mt-1 text-gray-500">
+                            La corrida origen tiene SAM {Number(copySamPreview.sourceSam).toFixed(2)};
+                            la meta se recalcula con el SAM del estilo.
+                          </span>
+                        )}
+                    </>
+                  ) : null}
+                </span>
               </div>
             )}
 

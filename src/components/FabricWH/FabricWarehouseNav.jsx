@@ -13,7 +13,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   Layers, LayoutDashboard, DownloadCloud, MapPin, ScanLine, Boxes,
-  Microscope, Undo2, FileBarChart, LogOut, PanelLeftClose, PanelLeftOpen,
+  Microscope, Undo2, FileBarChart, LogOut, PanelLeftClose, PanelLeftOpen, ClipboardCheck,
   Menu, X, Search, Loader2, ChevronRight,
 } from "lucide-react";
 import { api, cx, StatusBadge, locationText, useRollDrawer } from "./fabricShared";
@@ -39,6 +39,7 @@ export const FABRIC_NAV_GROUPS = [
     items: [
       { key: "inspeccion", label: "Inspección", icon: Microscope, hint: "Solicitudes del equipo", badge: "inspection", tone: "violet" },
       { key: "devoluciones", label: "Devoluciones", icon: Undo2, hint: "Regresar al proveedor", badge: "aged", tone: "red" },
+      { key: "auditoria", label: "Auditoría", icon: ClipboardCheck, hint: "Contar rollos por contenedor" },
       { key: "reportes", label: "Reportes", icon: FileBarChart, hint: "Entradas y salidas" },
     ],
   },

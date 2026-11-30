@@ -99,6 +99,8 @@ export const STATUS = {
   in_stock: { label: "En inventario", cls: "bg-emerald-50 text-emerald-700 ring-emerald-600/20", dot: "bg-emerald-500" },
   at_inspection: { label: "En inspección", cls: "bg-violet-50 text-violet-700 ring-violet-600/20", dot: "bg-violet-500" },
   returned: { label: "Devuelto", cls: "bg-slate-100 text-slate-600 ring-slate-500/20", dot: "bg-slate-400" },
+  arrived: { label: "Llegó · sin contenedor", cls: "bg-sky-50 text-sky-700 ring-sky-600/20", dot: "bg-sky-500" },
+  temporary: { label: "Lugar temporal", cls: "bg-amber-50 text-amber-700 ring-amber-600/20", dot: "bg-amber-500" },
   cancelled: { label: "Cancelado", cls: "bg-slate-50 text-slate-400 ring-slate-400/20", dot: "bg-slate-300" },
 };
 
@@ -113,6 +115,7 @@ export const MOVE_LABEL = {
   supplier_return: "Devuelto a proveedor",
   cancelled: "Solicitud cancelada",
   receive_undone: "Recepción deshecha",
+  audit_move: "Corregido en auditoría",
 };
 
 // ---------------------------------------------------------------------------

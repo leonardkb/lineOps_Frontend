@@ -622,7 +622,7 @@ export default function MerchantDashboard() {
         isOnline={apiOnline}
       />
 
-      <main className="max-w-7xl mx-auto px-6 py-8 space-y-6">
+      <main className="w-full max-w-[1920px] mx-auto px-6 2xl:px-10 py-8 space-y-6">
         {/* KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           <StatCard icon={Hash} label="Códigos maestros" value={stats.total} />

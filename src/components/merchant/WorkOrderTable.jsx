@@ -172,7 +172,7 @@ export default function WorkOrderTable({ orders, onEdit }) {
       return n;
     });
 
-  const baseCols = 10; // chevron, foto, n°, po cliente, cliente, colores, tela, total, entrega, estado
+  const baseCols = 11; // chevron, foto, n°, po cliente, tech pack, cliente, colores, tela, total, entrega, estado
   const colSpan = onEdit ? baseCols + 1 : baseCols;
 
   return (
@@ -184,6 +184,7 @@ export default function WorkOrderTable({ orders, onEdit }) {
             <th className="px-4 py-3">Foto</th>
             <th className="px-4 py-3">N° orden</th>
             <th className="px-4 py-3">PO cliente</th>
+            <th className="px-4 py-3">Tech pack</th>
             <th className="px-4 py-3">Cliente</th>
             <th className="px-4 py-3">Colores</th>
             <th className="px-4 py-3">Tela</th>
@@ -246,6 +247,9 @@ export default function WorkOrderTable({ orders, onEdit }) {
                         {itemCodes.length === 1 ? `item ${itemCodes[0]}` : `${itemCodes.length} item codes`}
                       </span>
                     )}
+                  </td>
+                  <td className="px-4 py-2 whitespace-nowrap font-mono text-slate-600">
+                    {o.tech_pack_no ?? o.techPackNo ?? "—"}
                   </td>
                   <td className="px-4 py-2 whitespace-nowrap text-slate-600">{o.customer_name}</td>
                   <td className="px-4 py-2 font-mono text-slate-600">{o.color || "—"}</td>

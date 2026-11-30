@@ -19,7 +19,6 @@
 //   take it as the spot without scanning its label.
 // • «Mover rollos» in the container detail: tick rolls and send them to another
 //   container (onChanged reloads the page data afterwards).
-// • readOnly (CEO analytics): look only — no scan, edit or move buttons.
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import {
   Search, X, ScanLine, Pencil, ChevronLeft, Clock, Container, MapPin, History,
@@ -33,7 +32,10 @@ import {
 const DIV_KEY = "fabricYardDivision";
 const byNum = (a, b) => String(a).localeCompare(String(b), "es", { numeric: true });
 const n0 = (v) => Number(v || 0);
-const used = (l) => n0(l.stored) + n0(l.reserved) + n0(l.inspection);
+// Space taken in a container: rolls stored + reserved. Rolls in inspection are
+// physically out of the container (the server does not count them either when
+// putting rolls away), so they are shown apart and do not fill it.
+const used = (l) => n0(l.stored) + n0(l.reserved);
 
 // ---------------------------------------------------------------------------
 // Layout hooks
@@ -119,7 +121,7 @@ function useViewport() {
 export default function FabricYardMap({
   divisions = [], unplaced = [], agingDays = 30, version = 0,
   onScanHere = () => {}, onEditSpot = () => {}, onEditSpots = null,
-  highlight = null, onSpotClick = null, onChanged = () => {}, readOnly = false,
+  highlight = null, onSpotClick = null, onChanged = () => {},
 }) {
   const [rootRef, height] = useFitHeight();
   const vp = useViewport();
@@ -287,7 +289,7 @@ export default function FabricYardMap({
                   vp.desktop ? "whitespace-nowrap overflow-x-auto no-scrollbar" : "flex-wrap")}>
                   <span>
                     {st.placed}/{st.spots} con contenedor
-                    {onEditSpots && !readOnly && (
+                    {onEditSpots && (
                       <button onClick={() => onEditSpots(current)} className="ml-1.5 text-indigo-600 hover:text-indigo-800 font-medium" title="Cambiar el número de lugares de la división">
                         · {st.spots} lugares
                       </button>
@@ -334,7 +336,6 @@ export default function FabricYardMap({
                 onClose={close}
                 onScanHere={onScanHere}
                 onEditSpot={onEditSpot}
-                readOnly={readOnly}
               />
             </aside>
           </>
@@ -392,7 +393,8 @@ function SpotGrid({ spots, sel, colorBy, agingDays, highlight, onPick, onKey }) 
 }
 
 function SpotCell({ l, compact, showFabric, roomy, selected, scanning, colorBy, agingDays, onClick }) {
-  const s = n0(l.stored), r = n0(l.reserved), i = n0(l.inspection), u = s + r + i;
+  // u = space taken (stored + reserved); i = in inspection, out of the container.
+  const s = n0(l.stored), r = n0(l.reserved), i = n0(l.inspection), u = s + r, all = u + i;
   const cap = l.capacity != null ? Number(l.capacity) : null;
   const scale = cap || Math.max(u, 1);
   const hasBox = !!l.box_id;
@@ -403,7 +405,7 @@ function SpotCell({ l, compact, showFabric, roomy, selected, scanning, colorBy, 
     : null;
   const title = hasBox
     ? `${l.box_code} en ${l.code}\n${s} guardados · ${i} en inspección · ${r} reservados${cap ? ` · capacidad ${cap}` : ""}${oldest != null ? `\nRollo más antiguo: ${oldest} días` : ""}`
-    : `${l.code}: sin contenedor${u ? ` (${u} rollos registrados)` : ""}`;
+    : `${l.code}: sin contenedor${all ? ` (${all} rollos registrados)` : ""}`;
 
   return (
     <button
@@ -447,19 +449,21 @@ function SpotCell({ l, compact, showFabric, roomy, selected, scanning, colorBy, 
           <div className="mt-auto">
             {!compact && (
               <div className="flex items-baseline justify-between fab-t11 text-slate-500 fab-tnum">
-                <span>{u}{cap ? `/${cap}` : " rollos"}</span>
+                <span>
+                  {u}{cap ? `/${cap}` : " rollos"}
+                  {i > 0 && <span className="text-violet-600"> · +{i} insp.</span>}
+                </span>
                 {pct != null && <span className={cx(pct >= 100 ? "text-red-600 font-semibold" : pct >= 90 ? "text-amber-600" : "")}>{pct}%</span>}
               </div>
             )}
             <div className={cx("w-full rounded-full bg-slate-100 overflow-hidden flex", compact ? "h-1 mt-0.5" : "h-1.5 mt-1")}>
               <div className="bg-emerald-500" style={{ width: `${(s / scale) * 100}%` }} />
-              <div className="bg-violet-400" style={{ width: `${(i / scale) * 100}%` }} />
               <div className="bg-sky-300" style={{ width: `${(r / scale) * 100}%` }} />
             </div>
           </div>
         </>
       ) : (
-        <div className={cx("text-slate-400 mt-auto", compact ? "fab-t10" : "text-xs")}>{u ? `${u} sin cont.` : "Vacío"}</div>
+        <div className={cx("text-slate-400 mt-auto", compact ? "fab-t10" : "text-xs")}>{all ? `${all} sin cont.` : "Vacío"}</div>
       )}
     </button>
   );
@@ -671,7 +675,7 @@ function slotColor(r, agingDays) {
 
 const canMove = (r) => r.status === "in_stock" || r.status === "assigned";
 
-function ContainerPanel({ target, divisions = [], agingDays, version, focusRollId, onClose, onScanHere, onEditSpot, onChanged = () => {}, readOnly = false }) {
+function ContainerPanel({ target, divisions = [], agingDays, version, focusRollId, onClose, onScanHere, onEditSpot, onChanged = () => {} }) {
   const openRoll = useRollDrawer();
   const toast = useToast();
   const spot = target.spot || null;
@@ -717,7 +721,8 @@ function ContainerPanel({ target, divisions = [], agingDays, version, focusRollI
     meters: rolls.filter((r) => r.status === "in_stock").reduce((a, r) => a + n0(r.meters), 0),
   }), [rolls, agingDays]);
   const cap = spot?.capacity ?? target.box?.capacity ?? null;
-  const usedN = rolls.length;
+  // Space taken = stored + reserved; rolls in inspection are out of the container.
+  const usedN = counts.in_stock + counts.assigned;
 
   const ordered = useMemo(() => [...rolls].sort((a, b) =>
     (ORDER[a.status] - ORDER[b.status]) || ((b.days_in_stock ?? -1) - (a.days_in_stock ?? -1)) || byNum(a.roll_no, b.roll_no)), [rolls]);
@@ -779,6 +784,8 @@ function ContainerPanel({ target, divisions = [], agingDays, version, focusRollI
   };
 
   // Slot view: one square per roll, empty squares up to the capacity.
+  const inside = ordered.filter((r) => r.status !== "at_inspection");
+  const away = ordered.filter((r) => r.status === "at_inspection");
   const slots = cap && cap <= 200 ? Math.max(cap, usedN) : Math.max(20, Math.ceil(usedN / 10) * 10);
   // full rows: 50 → 2 × 25, 100 → 4 × 25, small containers → rows of 10
   const slotCols = slots % 25 === 0 ? 25 : slots <= 40 ? 10 : 20;
@@ -792,7 +799,7 @@ function ContainerPanel({ target, divisions = [], agingDays, version, focusRollI
           <div className="rounded-xl border-2 border-dashed border-slate-200 p-6 text-center text-slate-500">
             <PackageOpen className="w-8 h-8 mx-auto text-slate-300" />
             <div className="mt-2 text-sm">No hay contenedor registrado en este lugar.</div>
-            {!readOnly && <Button className="mt-3" icon={Container} onClick={() => onEditSpot(spot, division)}>Colocar contenedor</Button>}
+            <Button className="mt-3" icon={Container} onClick={() => onEditSpot(spot, division)}>Colocar contenedor</Button>
           </div>
           {rolls.length > 0 && (
             <div className="text-sm text-amber-700 bg-amber-50 rounded-xl px-3 py-2">
@@ -811,7 +818,7 @@ function ContainerPanel({ target, divisions = [], agingDays, version, focusRollI
         sub={spot ? `Lugar ${spot.code} · División ${division?.code}` : "Sin lugar registrado"}
         onClose={onClose}
         actions={
-          readOnly ? null : <>
+          <>
             {spot && (
               <button onClick={() => onScanHere(spot, division)} title="Registrar con el escáner el contenedor de este lugar"
                 className="p-2 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50"><ScanLine className="w-4 h-4" /></button>
@@ -845,7 +852,7 @@ function ContainerPanel({ target, divisions = [], agingDays, version, focusRollI
         </div>
         <div className="mt-1.5 grid" style={{ gap: 3, gridTemplateColumns: `repeat(${slotCols}, minmax(0, 1fr))` }} role="list" aria-label="Rollos dentro del contenedor">
           {Array.from({ length: slots }, (_, idx) => {
-            const r = ordered[idx];
+            const r = inside[idx];
             if (!r) return <span key={`e${idx}`} className="fab-r3 bg-slate-100" style={{ aspectRatio: "1 / 1" }} aria-hidden />;
             const on = String(r.id) === String(rollId);
             return (
@@ -862,6 +869,25 @@ function ContainerPanel({ target, divisions = [], agingDays, version, focusRollI
             );
           })}
         </div>
+        {away.length > 0 && (
+          <div className="mt-3">
+            <div className="flex items-baseline justify-between text-xs">
+              <span className="font-medium text-violet-700">En inspección · fuera del contenedor</span>
+              <span className="text-slate-500 fab-tnum">{away.length} · no ocupan lugar</span>
+            </div>
+            <div className="mt-1.5 grid" style={{ gap: 3, gridTemplateColumns: `repeat(${slotCols}, minmax(0, 1fr))` }} role="list" aria-label="Rollos en inspección">
+              {away.map((r) => {
+                const on = String(r.id) === String(rollId);
+                return (
+                  <button key={r.id} role="listitem" onClick={() => setRollId(r.id)} title={`${r.roll_no} · en inspección`}
+                    style={{ aspectRatio: "1 / 1" }}
+                    className={cx("fab-r3 transition transform hover:scale-125 hover:z-10 bg-violet-300/70", on && "ring-2 ring-offset-1 ring-slate-900 scale-125 z-10")}
+                    aria-label={`Rollo ${r.roll_no} en inspección`} />
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 fab-t11 text-slate-500">
           <span><Dot c="bg-emerald-500" />Guardado</span>
           <span><Dot c="bg-red-500" />&gt; {agingDays} días{counts.aged ? ` (${counts.aged})` : ""}</span>
@@ -873,7 +899,7 @@ function ContainerPanel({ target, divisions = [], agingDays, version, focusRollI
       {/* Roll detail or list */}
       {roll ? (
         <RollDetail roll={roll} agingDays={agingDays} onBack={() => setRollId(null)} onHistory={() => openRoll(roll)}
-          onMove={!readOnly && canMove(roll) ? () => startPicking(roll) : null} />
+          onMove={canMove(roll) ? () => startPicking(roll) : null} />
       ) : (
         <>
           <div className="px-4 pt-3 flex-shrink-0 space-y-2">
