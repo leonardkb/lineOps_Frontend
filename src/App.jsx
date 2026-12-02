@@ -40,6 +40,8 @@ import VerificadorSection from "./components/verificador/VerificadorSection";
 import RouteGuard from "./components/RouteGuard";
 import UpdateBanner from "./components/UpdateBanner";
 import FabricWarehouseAnalytics from "./pages/FabricWH/FabricWarehouseAnalytics";
+import ControlInternal from "./components/ControlInternal/ControlInternal";
+import ControlInternalAnalytics from "./components/CeoControlInternal/ControlInternalAnalytics";
 
 export default function App() {
   return (
@@ -89,6 +91,8 @@ export default function App() {
         <Route path='/verificador/*' element={<VerificadorSection/>} /> {/*verificador route */}
         <Route path="/it-control" element={<ITControlPanel />} /> {/* IT control route */}
         <Route path="/corte/ticket" element={<TicketCard />} />
+        <Route path="/control-internal" element={<ControlInternal />} />
+        <Route path="/control-internal-analytics" element={<ControlInternalAnalytics/>} />
       </Routes>
       </RouteGuard>
       <UpdateBanner />

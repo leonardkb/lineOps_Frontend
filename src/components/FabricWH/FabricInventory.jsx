@@ -4,9 +4,12 @@
 // container / fabric / PO. Click a row for the roll's detail and history.
 // Selected rolls can be moved, sent to inspection (creates the request) or
 // exported. readOnly (CEO analytics): look and export only.
+// The «Auditoría» switch shows the inventory audit (FabricAudit): physical
+// counts per container compared with the system, and how accurate it is.
 import { useState, useEffect, useCallback, useMemo } from "react";
+import FabricAudit from "./FabricAudit";
 import {
-  Boxes, RefreshCw, Download, MoveRight, Clock, Ruler, Microscope, ChevronDown, Layers,
+  ClipboardCheck, Boxes, RefreshCw, Download, MoveRight, Clock, Ruler, Microscope, ChevronDown, Layers,
 } from "lucide-react";
 import {
   api, post, num, cx, Card, Button, PageHeader, SegTabs, SearchInput, StatCard, RollTable,
@@ -22,7 +25,8 @@ const GROUPS = {
   po: { label: "PO", key: (r) => r.po_number || "Sin PO" },
 };
 
-export default function FabricInventory({ onNavigate = () => {}, readOnly = false, initialStatus = "in_stock", initialAged = false }) {
+export default function FabricInventory({ onNavigate = () => {}, readOnly = false, initialStatus = "in_stock", initialAged = false, initialView = "stock" }) {
+  const [view, setView] = useState(initialView);   // stock | audit
   const toast = useToast();
   const confirm = useConfirm();
   const [rolls, setRolls] = useState([]);
@@ -166,15 +170,27 @@ export default function FabricInventory({ onNavigate = () => {}, readOnly = fals
     <div className="space-y-6">
       <PageHeader
         title="Inventario de tela"
-        subtitle="Rollos guardados, su contenedor y cuántos días llevan en el almacén. Haga clic en un rollo para ver su detalle."
-        actions={
+        subtitle={view === "audit"
+          ? "Qué tan exacto es el inventario: conteo físico de cada contenedor comparado con el sistema."
+          : "Rollos guardados, su contenedor y cuántos días llevan en el almacén. Haga clic en un rollo para ver su detalle."}
+        actions={view === "stock" && (
           <>
             <Button variant="secondary" icon={Download} onClick={() => exportCsv(shown)} disabled={!shown.length}>Exportar</Button>
             <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={load}>Actualizar</Button>
           </>
-        }
+        )}
       />
 
+      <SegTabs
+        value={view}
+        onChange={(v) => { setView(v); clear(); }}
+        tabs={[
+          { key: "stock", label: "Inventario", icon: Boxes, count: inStock.length },
+          { key: "audit", label: "Auditoría", icon: ClipboardCheck },
+        ]}
+      />
+
+      {view === "audit" ? <FabricAudit readOnly={readOnly} /> : (<>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard icon={Boxes} label="Rollos en inventario" value={inStock.length} tone="emerald" onClick={() => { setStatus("in_stock"); setOnlyAged(false); }} />
         <StatCard icon={Ruler} label="Yardas / metros" value={num(sum(inStock, "yards"), 0)} sub={`${num(sum(inStock, "meters"), 0)} m`} tone="indigo" />
@@ -244,6 +260,7 @@ export default function FabricInventory({ onNavigate = () => {}, readOnly = fals
         <Button variant="onDark" icon={Microscope} onClick={toInspection}>Pedir inspección</Button>
         <Button variant="onDark" icon={Download} onClick={() => exportCsv(chosen)}>Exportar</Button>
       </ActionBar>}
+      </>)}
     </div>
   );
 }

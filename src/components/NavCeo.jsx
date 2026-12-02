@@ -1,6 +1,6 @@
 // NavCeo.jsx - CEO specific navigation bar
 import { useState, useEffect, useCallback, useRef } from "react";
-import { ChevronDown, Layers, PackageCheck } from "lucide-react";
+import { ChevronDown, Layers, PackageCheck, ShieldCheck } from "lucide-react";
 import { Link, NavLink, useNavigate, useLocation } from "react-router-dom";
 import { API_URL } from "../lib/masterCodeCatalog";
 import NavFactoryDirector from "./NavFactoryDirector";
@@ -147,6 +147,7 @@ function NavCeoPanel() {
       children: [
         { name: "Fabric Warehouse", path: "/fabric-wh-analytics", icon: Layers, hint: "Rollos recibidos, salidas e inventario" },
         { name: "Finished Warehouse", path: "/fwh-analytics", icon: PackageCheck, hint: "Recepción de producto terminado" },
+        { name: "Control Interno", path: "/control-internal-analytics", icon: ShieldCheck, hint: "Calendario de tareas, bitácora y racks" },
       ],
     },
   ];
