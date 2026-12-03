@@ -1,9 +1,12 @@
 // components/CeoControlInternal/ciaShared.jsx
 // Shared helpers of the CEO «Control Interno» analytics: API call, formats, colors,
-// small UI pieces and the side panel with one audit's detail.
+// small UI pieces and the side panel with one audit's detail (Presentes · No presentes ·
+// Sobrantes, the same AuditResult control interno uses).
 import { useEffect, useState } from "react";
-import { X, CheckCircle2, PackageX, PackagePlus, HelpCircle } from "lucide-react";
+import { X } from "lucide-react";
 import { API_URL } from "../../lib/masterCodeCatalog";
+// Same result view as control interno: Presentes · No presentes · Sobrantes.
+import AuditResult from "../ControlInternal/audit/AuditResult";
 
 // GET /api/fabric-warehouse/<path> with the logged-in user's token.
 // Pass only the part after /api/fabric-warehouse, e.g. api("/audits?from=…").
@@ -102,13 +105,6 @@ export function Drawer({ open, onClose, title, subtitle, children }) {
   );
 }
 
-const RESULT = {
-  found: ["Encontrados", "Están donde el sistema dice.", CheckCircle2, "emerald"],
-  missing: ["Faltantes", "En el sistema, no en el contenedor.", PackageX, "red"],
-  extra: ["Sobrantes", "En el contenedor, el sistema los tiene en otro lugar.", PackagePlus, "amber"],
-  unknown: ["Desconocidos", "Etiquetas que el sistema no reconoce.", HelpCircle, "slate"],
-};
-
 // Panel with one audit's result (GET /audits/:id).
 export function AuditDetailDrawer({ id, onClose }) {
   const [d, setD] = useState(null);
@@ -127,50 +123,10 @@ export function AuditDetailDrawer({ id, onClose }) {
         {!d && !err && <div className="text-sm text-slate-400">Cargando…</div>}
         {a && (
           <>
-            <div className="flex items-end gap-4">
-              <div className={cx("text-4xl font-bold tabular-nums",
-                { emerald: "text-emerald-600", amber: "text-amber-600", red: "text-red-600", slate: "text-slate-400" }[accTone(a.accuracy)])}>
-                {a.status === "closed" ? accText(a.accuracy) : "—"}
-              </div>
-              <div className="text-xs text-slate-500 pb-1">
-                {a.status === "open" ? "En curso" : a.status === "cancelled" ? "Cancelada" : `Terminada ${fmtDateTime(a.finished_at)}`}
-                {a.finished_by_name || a.started_by_name ? ` · ${a.finished_by_name || a.started_by_name}` : ""}
-                {a.note ? <span className="block">{a.note}</span> : null}
-              </div>
-            </div>
-            <div className="grid grid-cols-4 gap-2 text-center">
-              {[["Esperados", a.expected], ["Encontrados", a.found], ["Faltantes", a.missing], ["Sobrantes", (a.extra || 0) + (a.unknown || 0)]].map(([l, v]) => (
-                <div key={l} className="rounded-xl bg-slate-50 py-2">
-                  <div className="text-lg font-semibold text-slate-900 tabular-nums">{num(v)}</div>
-                  <div className="text-[11px] text-slate-500">{l}</div>
-                </div>
-              ))}
-            </div>
-            {Object.entries(RESULT).map(([key, [title, hint, Icon, tone]]) => {
-              const rows = (d.items || []).filter((i) => i.result === key);
-              if (!rows.length) return null;
-              return (
-                <details key={key} open={key !== "found"} className="rounded-xl ring-1 ring-slate-200 overflow-hidden">
-                  <summary className="px-4 py-2.5 cursor-pointer bg-slate-50 flex items-center gap-2 text-sm">
-                    <Pill tone={tone}>{rows.length}</Pill><b className="text-slate-800">{title}</b>
-                    <span className="text-xs text-slate-500 truncate">· {hint}</span>
-                  </summary>
-                  <ul className="divide-y divide-slate-100">
-                    {rows.map((i) => (
-                      <li key={i.id} className="px-4 py-2 flex items-center gap-2 text-sm">
-                        <Icon className="w-4 h-4 text-slate-400" />
-                        <span className="font-mono font-semibold text-slate-900">{i.roll_no}</span>
-                        <span className="flex-1 truncate text-xs text-slate-500">
-                          {[i.fabric_name, i.color].filter(Boolean).join(" · ")}
-                          {key === "extra" && i.system_box_code ? ` · sistema: ${i.system_box_code}` : ""}
-                        </span>
-                        {i.yards != null && <span className="text-xs text-slate-500 tabular-nums">{num(i.yards, 1)} yd</span>}
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              );
-            })}
+            {a.status === "open" && (
+              <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">Auditoría en curso: solo se muestran los rollos escaneados hasta ahora.</div>
+            )}
+            <AuditResult key={a.id} audit={a} items={d.items || []} boxNow={d.box_now || null} />
           </>
         )}
       </div>

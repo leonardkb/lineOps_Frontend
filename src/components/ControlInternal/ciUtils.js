@@ -15,13 +15,45 @@ export const ITEM_STATE = {
   done: { label: "Auditado", tone: "emerald", icon: CheckCircle2, cls: "text-emerald-600" },
   missed: { label: "No auditado", tone: "red", icon: XCircle, cls: "text-red-500" },
 };
+// Result of one roll in an audit. The user sees three groups:
+//   Presentes (found) · No presentes (missing) · Sobrantes (extra + unknown)
 export const RESULT = {
-  found: { label: "Encontrado", tone: "emerald", icon: CheckCircle2, cls: "text-emerald-600" },
-  missing: { label: "Faltante", tone: "red", icon: PackageX, cls: "text-red-600" },
+  found: { label: "Presente", tone: "emerald", icon: CheckCircle2, cls: "text-emerald-600" },
+  missing: { label: "No presente", tone: "red", icon: PackageX, cls: "text-red-600" },
   extra: { label: "Sobrante", tone: "amber", icon: PackagePlus, cls: "text-amber-600" },
-  unknown: { label: "Desconocido", tone: "slate", icon: HelpCircle, cls: "text-slate-400" },
+  unknown: { label: "Sobrante", tone: "amber", icon: HelpCircle, cls: "text-amber-600" },
 };
-export const KIND_LABEL = { recurrente: "Recurrente", espontanea: "Espontánea" };
+export const GROUPS = {
+  present: { label: "Presentes", tone: "emerald", hint: "Están en el contenedor y el sistema también los tiene ahí." },
+  missing: { label: "No presentes", tone: "red", hint: "El sistema los tiene en este contenedor, pero no se escanearon." },
+  surplus: { label: "Sobrantes", tone: "amber", hint: "Están en el contenedor, pero el sistema los tiene en otro lugar o no los conoce." },
+};
+export const groupOf = (i) => (i.result === "found" ? "present" : i.result === "missing" ? "missing" : "surplus");
+export const STATUS_TEXT = {
+  requested: "en Skytex", assigned: "reservado, sin recibir", arrived: "en recepción, sin guardar",
+  temporary: "en lugar temporal", in_stock: "en inventario", at_inspection: "en inspección",
+  returned: "devuelto al proveedor", cancelled: "cancelado",
+};
+// Where the system has a roll: «F12 · A03».
+export const systemWhere = (i) => (i.system_box_code ? `${i.system_box_code}${i.system_location_code ? ` · ${i.system_location_code}` : ""}` : "");
+// One short line that explains why a roll is in its group.
+export const rollDetail = (i) => {
+  const g = groupOf(i);
+  if (g === "surplus") {
+    if (!i.roll_id) return i.counted ? `Contado por color (${i.count_color || "—"}), sin rollo en el sistema` : "No está registrado en el sistema";
+    const where = systemWhere(i);
+    const st = i.system_status_text || STATUS_TEXT[i.system_status] || i.system_status || "";
+    return `El sistema lo tiene ${where ? `en ${where} · ` : ""}${st}${i.fixed_at ? " · ya se movió aquí" : ""}`;
+  }
+  if (g === "missing") {
+    if (i.status_now && i.status_now !== "in_stock") {
+      return `No se escaneó · hoy está ${i.box_now ? `en ${i.box_now} · ` : ""}${STATUS_TEXT[i.status_now] || i.status_now}`;
+    }
+    return "No se escaneó en el contenedor";
+  }
+  return i.counted ? "Contado por color" : "";
+};
+export const KIND_LABEL = { recurrente: "Recurrente", espontanea: "Espontánea", reetiquetado: "Re-etiquetado" };
 
 export const accTone = (a) => (a == null || Number.isNaN(a) ? "slate" : a >= 98 ? "emerald" : a >= 90 ? "amber" : "red");
 export const accText = (a) => (a == null || Number.isNaN(a) ? "—" : `${num(a, 1)}%`);

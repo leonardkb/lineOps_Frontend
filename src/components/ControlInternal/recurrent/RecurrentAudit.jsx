@@ -2,8 +2,10 @@
 // Auditoría recurrente. One audit per day with its own name (AR-00001, AR-00002…), shown
 // as a row: name · date · containers · progress · status · «Iniciar» / «Escanear».
 //   Iniciar    starts the clock (35 min); the containers are hidden until then.
-//   Escanear   opens the scanner: scan any container of the list (or a roll inside it),
-//              then every roll in it, «Terminar», and on to the next container.
+//   Escanear   opens the scanner. The user ONLY scans rolls: a roll of any container of
+//              the list opens that container, then every roll in it, «Terminar», and the
+//              result shows Presentes / No presentes / Sobrantes; a roll of the next
+//              container starts the next one (../audit/AuditScanner.jsx).
 //   A container chip opens that container directly (or its result once audited).
 // The rows below are the audits of the previous days with their results.
 import { useState, useEffect, useCallback } from "react";
@@ -29,8 +31,9 @@ export default function RecurrentAudit({ today }) {
   }, []);
   useEffect(() => { loadPast(); }, [loadPast, t?.status]);
 
-  // Time over (or task finished) while scanning: back to the list.
-  useEffect(() => { if (t && t.status !== "in_progress") setMode(null); }, [t?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Time over while scanning: back to the list. When the task is completed the scanner
+  // stays open so the result of the last container can still be read.
+  useEffect(() => { if (t && t.status !== "in_progress" && t.status !== "completed") setMode(null); }, [t?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!d) return <Card className="p-5 text-sm text-slate-400">Cargando…</Card>;
 
@@ -57,7 +60,7 @@ export default function RecurrentAudit({ today }) {
   };
 
   // ---- Scanning today's audit -------------------------------------------------
-  if (mode && t.status === "in_progress") {
+  if (mode && (t.status === "in_progress" || t.status === "completed")) {
     const back = () => { setMode(null); today.load(); };
     return (
       <div className="space-y-4">
@@ -72,15 +75,15 @@ export default function RecurrentAudit({ today }) {
           </div>
           {chips(pick)}
         </Card>
-        {mode.boxId ? (
-          <AuditScanner key={`box${mode.boxId}`} boxId={mode.boxId} startPath="/control-internal/today/audit"
-            onChanged={today.load} onDone={() => { setMode({ scan: true }); today.load(); }} />
-        ) : (
-          <AuditScanner key="scan" startPath="/control-internal/today/audit" onChanged={today.load}
-            title={`Auditoría ${t.code || ""}`}
-            hint="Escanee uno de los contenedores de la lista, su lugar o un rollo que esté dentro. Después escanee cada rollo del contenedor y toque «Terminar»."
-            placeholder="Escanee un contenedor de la lista o un rollo…" />
-        )}
+        <AuditScanner
+          startPath="/control-internal/today/audit"
+          boxId={mode.boxId || null}
+          onStarted={() => setMode({ scan: true })}
+          onChanged={today.load}
+          allowNext={t.status === "in_progress"}
+          title={`Auditoría ${t.code || ""}`}
+          hint="Vaya a cualquier contenedor de la lista y escanee uno de sus rollos: la auditoría se abre en ese contenedor. Después escanee cada rollo que esté dentro y toque «Terminar»."
+          placeholder="Escanee un rollo de un contenedor de la lista…" />
         <AuditDetailDrawer id={detailId} onClose={() => setDetailId(null)} />
       </div>
     );

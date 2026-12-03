@@ -12,7 +12,7 @@ export default function ContainerDrawer({ box: sel, onClose, onAudit, onOpenAudi
       {sel && (
         <div className="p-5 space-y-4">
           <div className="grid grid-cols-3 gap-2 text-center">
-            {[["Rollos", num(sel.stored)], ["Última exactitud", sel.finished_at ? accText(Number(sel.accuracy)) : "—"], ["Última auditoría", sel.finished_at ? fmtDay(localDay(sel.finished_at)) : "Nunca"]].map(([l, v]) => (
+            {[["Rollos", sel.stored != null ? num(sel.stored) : "—"], ["Última exactitud", sel.finished_at ? accText(Number(sel.accuracy)) : "—"], ["Última auditoría", sel.finished_at ? fmtDay(localDay(sel.finished_at)) : "Nunca"]].map(([l, v]) => (
               <div key={l} className="rounded-xl bg-slate-50 px-2 py-2.5">
                 <div className="text-lg font-semibold text-slate-900 fab-tnum">{v}</div>
                 <div className="text-[11px] text-slate-500">{l}</div>
@@ -21,7 +21,7 @@ export default function ContainerDrawer({ box: sel, onClose, onAudit, onOpenAudi
           </div>
           {sel.finished_at && (
             <div className="text-sm text-slate-600">
-              Faltantes <b className="text-red-700">{num(sel.missing || 0)}</b> · Sobrantes <b className="text-amber-700">{num((sel.extra || 0) + (sel.unknown || 0))}</b>
+              No presentes <b className="text-red-700">{num(sel.missing || 0)}</b> · Sobrantes <b className="text-amber-700">{num((sel.extra || 0) + (sel.unknown || 0))}</b>
             </div>
           )}
           <p className="text-xs text-slate-500">Los rollos del contenedor no se muestran aquí para que el conteo de la auditoría sea real.</p>

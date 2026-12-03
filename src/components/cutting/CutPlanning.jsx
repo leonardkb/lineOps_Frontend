@@ -349,13 +349,16 @@ const buildGroupView = (group, members) => {
   };
 };
 
-// Reparte las marcadas del grupo entre sus órdenes.
-// Por cada talla de cada marcada: si los paneles alcanzan, cada orden recibe
-// los que necesita; si no alcanzan, se reparten en proporción a lo que le
-// falta a cada una. Lo que sobra se reparte en proporción al pedido de cada
-// orden en esa talla (no todo a una sola). Una tela sólo se reparte entre las
-// órdenes que la llevan. Las marcadas verificadas no se tocan:
-// cuentan con lo que cada orden ya tiene.
+// Reparte las marcadas del grupo entre sus órdenes, por PIEZAS.
+// Por cada talla de cada marcada, en el orden de las marcadas:
+//   1) si cubre exacto lo que le falta a una orden, va completa a esa orden;
+//   2) si no, se llena lo que le falta a cada orden por prioridad (pieza exacta);
+//   3) lo que sobra con todas cubiertas, en proporción al pedido de cada orden.
+// Luego las piezas se acomodan en los paneles físicos del trazo: un panel
+// puede quedar COMPARTIDO entre dos órdenes (line.parts dice qué panel y
+// cuántas piezas lleva cada orden; los tickets salen de ahí).
+// Una tela sólo se reparte entre las órdenes que la llevan. Las marcadas
+// verificadas no se tocan: cuentan con lo que cada orden ya tiene.
 // → Map(cutOrderId → { markers: [...serializadas], byFabric: Map(tela → Map(talla → pzas)) })
 // Con varias telas, cada tela cubre el pedido completo de cada orden: lo que
 // "falta" se lleva por separado para cada tela. byTalla reporta lo planeado de
@@ -403,7 +406,7 @@ const allocateGroup = (markers, members, fabricOptions = []) => {
     const fk = fkOf(m);
     ms.forEach((co) => {
       const copy = (Array.isArray(co.markers) ? co.markers : []).find((x) => x?.id === m.id);
-      (copy?.lines || []).forEach((l) => addPieces(fk, co.id, String(l.talla), num(l.panels) * num(l.perPanel)));
+      (copy?.lines || []).forEach((l) => addPieces(fk, co.id, String(l.talla), l.pieces != null ? num(l.pieces) : num(l.panels) * num(l.perPanel)));
     });
   });
 
@@ -420,33 +423,78 @@ const allocateGroup = (markers, members, fabricOptions = []) => {
       let takers = ms.filter((co) => usesFabric(co, fk) && need.get(co.id).has(talla));
       if (!takers.length) takers = ms.filter((co) => need.get(co.id).has(talla));
       if (!takers.length) takers = ms.slice(0, 1);
-      const needPanels = (co) => Math.max(0, Math.ceil((need.get(co.id).get(talla) || 0) / per));
-      const wanted = takers.reduce((s, co) => s + needPanels(co), 0);
-
-      // 1) Cubrir lo que falta: completo si alcanza, si no en proporción.
-      const give = total >= wanted
-        ? new Map(takers.filter((co) => needPanels(co) > 0).map((co) => [co.id, needPanels(co)]))
-        : splitPanels(total, takers, needPanels);
-      // 2) Sobrante: en proporción al pedido de cada orden en esa talla.
-      const extra = total - [...give.values()].reduce((s, v) => s + v, 0);
-      if (extra > 0) {
-        const sizeOf = (co) => orderSizes(co).find((x) => x.talla === talla)?.quantity || 0;
-        const more = splitPanels(extra, takers, sizeOf);
-        if (!more.size) more.set(takers[takers.length - 1].id, extra);
-        more.forEach((v, id) => give.set(id, (give.get(id) || 0) + v));
-      }
-      takers.forEach((co) => {
-        const n = give.get(co.id) || 0;
+      if (per <= 0 || total <= 0) return;
+      // El reparto es por PIEZAS: un panel (tendido) puede repartirse entre
+      // varias órdenes. Piezas que aún le faltan a cada orden en esta talla.
+      const pcsTotal = Math.round(total * per);
+      const rem = new Map(takers.map((co) => [co.id, Math.max(0, Math.round(need.get(co.id).get(talla) || 0))]));
+      const give = new Map(); // coId → piezas
+      const grant = (id, n) => {
         if (n <= 0) return;
-        perMember.get(co.id).push({ talla, panels: n, perPanel: per });
-        addPieces(fk, co.id, talla, n * per);
+        give.set(id, (give.get(id) || 0) + n);
+        rem.set(id, Math.max(0, rem.get(id) - n));
+      };
+      let left = pcsTotal;
+
+      // 1) Si la talla de la marcada cubre EXACTO lo que le falta a una orden,
+      //    va completa a esa orden (el planner armó el trazo para ella).
+      const exact = takers.find((co) => rem.get(co.id) > 0 && rem.get(co.id) === pcsTotal);
+      if (exact) { grant(exact.id, pcsTotal); left = 0; }
+
+      // 2) Llenar por prioridad lo que le falta a cada orden, pieza exacta.
+      takers.forEach((co) => {
+        if (left <= 0) return;
+        const n = Math.min(left, rem.get(co.id));
+        grant(co.id, n);
+        left -= n;
+      });
+
+      // 3) Sobrante (todas cubiertas): en proporción al pedido de cada orden.
+      if (left > 0) {
+        const sizeOf = (co) => orderSizes(co).find((x) => x.talla === talla)?.quantity || 0;
+        const more = splitPanels(left, takers, sizeOf);
+        if (!more.size) more.set(takers[takers.length - 1].id, left);
+        more.forEach((v, id) => grant(id, v));
+      }
+
+      // 4) Piezas → paneles físicos del trazo. Se recorren los paneles 1..N y
+      //    cada orden (en orden de prioridad) toma sus piezas; un panel puede
+      //    quedar compartido. parts = [{ panel, of, pieces }] por orden.
+      const queue = takers.filter((co) => (give.get(co.id) || 0) > 0).map((co) => ({ id: co.id, want: give.get(co.id) }));
+      const partsBy = new Map(queue.map((q) => [q.id, []]));
+      let qi = 0;
+      for (let p = 1; p <= total && qi < queue.length; p++) {
+        let cap = per;
+        while (cap > 0 && qi < queue.length) {
+          const q = queue[qi];
+          const take = Math.min(cap, q.want);
+          if (take > 0) partsBy.get(q.id).push({ panel: p, of: total, pieces: take });
+          q.want -= take;
+          cap -= take;
+          if (q.want <= 0) qi += 1;
+        }
+      }
+      partsBy.forEach((parts, id) => {
+        const pieces = parts.reduce((s, x) => s + x.pieces, 0);
+        if (pieces <= 0) return;
+        const whole = parts.every((x) => x.pieces === per);
+        perMember.get(id).push({
+          talla,
+          panels: parts.length,
+          // Panel compartido: pzs/panel es el promedio (panels × perPanel =
+          // pieces); el detalle exacto por panel va en `parts`.
+          perPanel: whole ? per : pieces / parts.length,
+          pieces,
+          ...(whole ? {} : { parts }),
+        });
+        addPieces(fk, id, talla, pieces);
       });
     });
     ms.forEach((co) => {
       const lines = perMember.get(co.id);
       if (!lines.length) return;
       const panels = lines.reduce((s, x) => s + x.panels, 0);
-      const totalPieces = lines.reduce((s, x) => s + x.panels * x.perPanel, 0);
+      const totalPieces = lines.reduce((s, x) => s + x.pieces, 0);
       out.get(co.id).markers.push({
         ...g,
         // Rendimiento y consumo del trazo completo, prorrateado a esta orden.
@@ -458,7 +506,7 @@ const allocateGroup = (markers, members, fabricOptions = []) => {
         groupPieces: g.totalPieces,
         done: false,
         completedAt: null,
-        lines: lines.map((x) => ({ ...x, pieces: x.panels * x.perPanel })),
+        lines,
       });
     });
   });
@@ -1773,7 +1821,7 @@ function GroupAllocation({ members, allocation, tallas, fabricKey, fabricLabel }
         Reparto por orden{fabricLabel && <span className="ml-2 text-xs font-mono font-medium text-slate-600">{fabricLabel}</span>}
       </h3>
       <p className="text-xs text-gray-500 mb-2">
-        Cada orden recibe los paneles que necesita; si no alcanzan, se reparten en proporción, y lo que sobra se reparte según el pedido de cada orden.
+        Se reparten piezas: cada orden recibe lo que le falta por prioridad (un panel puede quedar compartido entre órdenes) y lo que sobra se reparte según el pedido de cada orden.
       </p>
       <div className="overflow-x-auto rounded-xl border border-gray-200">
         <table className="w-full text-sm">

@@ -5,14 +5,21 @@
 // container, rolls and last audit, so it is easy to see which container is above or
 // below another. Click a cell: details, neighbours (above / below / left / right) and
 // its last audits. Positions come from GET /control-internal/rack.
+// Props (control interno, via ContainersView): onAudit(boxId) adds «Auditoría espontánea»
+// to a container's panel; query fills the search (top-bar search).
+// Control interno does not see roll counts of containers it has not just audited
+// (blind count): those show «—».
 import { useState, useEffect, useCallback } from "react";
-import { Search, RefreshCw, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, CalendarCheck } from "lucide-react";
+import { Search, RefreshCw, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, CalendarCheck, ScanLine } from "lucide-react";
 import {
   api, cx, num, accText, accTone, fmtDateTime, KIND_LABEL, ACC_GOOD, ymd,
   Card, Pill, Drawer, AuditDetailDrawer,
 } from "./ciaShared";
 
 // Row name: «Arriba» / «Abajo» on two-level racks, otherwise N1 (floor) … Nn.
+// Roll count, or «—» when the server hides it (blind count for control interno).
+const rollsText = (n) => (n == null ? "—" : `${num(n)} rollos`);
+
 const levelName = (lv, levels) => (levels === 2 ? (lv === 2 ? "Arriba" : "Abajo") : `N${lv}`);
 
 // Tone of a cell: last audit (control interno or any) and how old it is.
@@ -32,12 +39,13 @@ const TONE = {
   empty: { box: "bg-slate-50/50 border-dashed border-slate-300", text: "text-slate-400", label: "Lugar vacío" },
 };
 
-export default function ContainerRackView() {
+export default function ContainerRackView({ onAudit = null, query = "" }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
   const [mode, setMode] = useState("ci");          // ci = last control interno audit · any = last audit
   const [division, setDivision] = useState("all");
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(query);
+  useEffect(() => { setQ(query); }, [query]);
   const [todayBoxes, setTodayBoxes] = useState(new Set());
   const [sel, setSel] = useState(null);            // { div, cell }
   const [auditId, setAuditId] = useState(null);
@@ -158,7 +166,8 @@ export default function ContainerRackView() {
       </div>
       {data && divs.length === 0 && !err && <Card className="p-6 text-sm text-slate-500">No hay racks con lugares registrados.</Card>}
 
-      <CellDrawer sel={sel} mode={mode} at={at} onClose={() => setSel(null)} onPick={(c) => setSel({ d: sel.d, c })} onAudit={setAuditId} />
+      <CellDrawer sel={sel} mode={mode} at={at} onClose={() => setSel(null)} onPick={(c) => setSel({ d: sel.d, c })} onAudit={setAuditId}
+        onStartAudit={onAudit ? (boxId) => { setSel(null); onAudit(boxId); } : null} />
       <AuditDetailDrawer id={auditId} onClose={() => setAuditId(null)} />
     </div>
   );
@@ -173,6 +182,7 @@ function RackAnalytics({ d, mode, onPick }) {
   const audited = placed.filter((c) => whenOf(c) && accOf(c) != null)
     .sort((a, b) => Number(accOf(a)) - Number(accOf(b)) || String(a.box_code).localeCompare(String(b.box_code)));
   const never = placed.filter((c) => !whenOf(c));
+  const hidden = placed.some((c) => c.stored == null);   // blind count: no roll totals
   const rolls = placed.reduce((s, c) => s + (c.stored || 0), 0);
   const avg = audited.length ? audited.reduce((s, c) => s + Number(accOf(c)), 0) / audited.length : null;
   const green = audited.filter((c) => Number(accOf(c)) >= ACC_GOOD).length;
@@ -180,7 +190,7 @@ function RackAnalytics({ d, mode, onPick }) {
     <div className="w-full xl:w-80 shrink-0 rounded-xl ring-1 ring-slate-200 bg-slate-50/60 overflow-hidden">
       <div className="grid grid-cols-3 divide-x divide-slate-200 bg-white border-b border-slate-200">
         {[["Auditados", `${num(audited.length)}/${num(placed.length)}`, "text-slate-900"],
-          ["Rollos", num(rolls), "text-slate-900"],
+          ["Rollos", hidden ? "—" : num(rolls), "text-slate-900"],
           ["Exactitud", accText(avg), { emerald: "text-emerald-600", amber: "text-amber-600", red: "text-red-600", slate: "text-slate-400" }[accTone(avg)]]].map(([l, v, c]) => (
           <div key={l} className="py-2.5 text-center">
             <div className={cx("text-lg font-semibold tabular-nums", c)}>{v}</div>
@@ -199,7 +209,7 @@ function RackAnalytics({ d, mode, onPick }) {
                 <span className="font-mono font-semibold text-slate-900">{c.box_code}</span>
                 <span className="ml-1.5 text-[11px] text-slate-400">{c.location_code}</span>
               </span>
-              <span className="w-16 text-right tabular-nums text-slate-600">{num(c.stored)}</span>
+              <span className="w-16 text-right tabular-nums text-slate-600">{c.stored == null ? "—" : num(c.stored)}</span>
               <span className="w-20 text-right"><Pill tone={accTone(accOf(c))}>{accText(accOf(c))}</Pill></span>
             </button>
           </li>
@@ -228,7 +238,7 @@ function Cell({ c, mode, hit, today, onClick }) {
       {c.box_id ? (
         <>
           <div className="font-mono text-base font-bold text-slate-900 leading-tight">{c.box_code}</div>
-          <div className="text-[11px] text-slate-500">{num(c.stored)} rollos</div>
+          <div className="text-[11px] text-slate-500">{rollsText(c.stored)}</div>
           <div className={cx("text-[11px] font-semibold", T.text)}>{tone === "never" ? "Sin auditoría" : accText(acc)}</div>
         </>
       ) : <div className="text-xs text-slate-400 mt-2">Vacío</div>}
@@ -237,7 +247,7 @@ function Cell({ c, mode, hit, today, onClick }) {
 }
 
 // Details of one cell, its neighbours and last audits.
-function CellDrawer({ sel, mode, at, onClose, onPick, onAudit }) {
+function CellDrawer({ sel, mode, at, onClose, onPick, onAudit, onStartAudit }) {
   const c = sel?.c;
   const d = sel?.d;
   const near = c ? [
@@ -254,7 +264,7 @@ function CellDrawer({ sel, mode, at, onClose, onPick, onAudit }) {
         <div className="p-5 space-y-5">
           {c.box_id && (
             <div className="grid grid-cols-3 gap-2 text-center">
-              {[["Rollos", num(c.stored)], ["Yardas", num(c.yards, 1)], ["Auditorías CI (90 d)", num(c.ci_audits_90)]].map(([l, v]) => (
+              {[["Rollos", c.stored == null ? "—" : num(c.stored)], ["Yardas", c.yards == null ? "—" : num(c.yards, 1)], ["Auditorías CI (90 d)", num(c.ci_audits_90)]].map(([l, v]) => (
                 <div key={l} className="rounded-xl bg-slate-50 py-2.5">
                   <div className="text-lg font-semibold tabular-nums">{v}</div>
                   <div className="text-[11px] text-slate-500">{l}</div>
@@ -271,7 +281,7 @@ function CellDrawer({ sel, mode, at, onClose, onPick, onAudit }) {
                   className="rounded-xl ring-1 ring-slate-200 px-3 py-2 text-left hover:bg-slate-50 disabled:opacity-50 disabled:hover:bg-transparent">
                   <div className="flex items-center gap-1.5 text-xs text-slate-500"><Icon className="w-3.5 h-3.5" />{label}</div>
                   <div className="font-mono font-semibold text-slate-900">{n ? n.box_code || "Vacío" : "—"}</div>
-                  {n && <div className="text-[11px] text-slate-500">{n.location_code}{n.box_id ? ` · ${num(n.stored)} rollos` : ""}</div>}
+                  {n && <div className="text-[11px] text-slate-500">{n.location_code}{n.box_id ? ` · ${rollsText(n.stored)}` : ""}</div>}
                 </button>
               ))}
             </div>
@@ -293,9 +303,18 @@ function CellDrawer({ sel, mode, at, onClose, onPick, onAudit }) {
                   {id && <Pill tone={accTone(acc)}>{accText(acc)}</Pill>}
                 </button>
               ))}
-              {c.missing + c.extra + c.unknown > 0 && (
-                <div className="text-xs text-slate-500">Última auditoría: {num(c.missing)} faltante(s) · {num((c.extra || 0) + (c.unknown || 0))} sobrante(s)</div>
+              {(c.missing || 0) + (c.extra || 0) + (c.unknown || 0) > 0 && (
+                <div className="text-xs text-slate-500">Última auditoría: {num(c.missing)} no presente(s) · {num((c.extra || 0) + (c.unknown || 0))} sobrante(s)</div>
               )}
+            </div>
+          )}
+          {c.box_id && onStartAudit && (
+            <div className="space-y-1.5">
+              <button onClick={() => onStartAudit(c.box_id)}
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
+                <ScanLine className="w-4 h-4" />Auditoría espontánea
+              </button>
+              <p className="text-[11px] text-slate-500">Abre la auditoría de {c.box_code}; después escanee cada rollo que esté dentro.</p>
             </div>
           )}
           <p className="text-[11px] text-slate-400">Colores según la {mode === "ci" ? "última auditoría de control interno" : "última auditoría de cualquier equipo"}.</p>

@@ -72,8 +72,18 @@ export default function TicketCard({ code: codeProp }) {
   const marker = mi >= 0 ? markers[mi] : null;
   const line = marker ? (marker.lines || []).find((l) => norm(l.talla) === norm(p.talla)) : null;
 
-  const panelCount = (line && Math.round(num(line.panels))) || p.panelCount || 0;
-  const pieces = (line && num(line.perPanel)) || p.pieces || 0;
+  // Grupo con panel compartido: la línea trae `parts` (panel n de N del trazo
+  // y las piezas de ESTA orden en ese panel).
+  const parts = line && Array.isArray(line.parts) && line.parts.length ? line.parts : null;
+  const part = parts ? parts.find((x) => Number(x.panel) === Number(p.panelNo)) : null;
+  const panelCount = parts
+    ? num(part?.of || parts[0]?.of) || p.panelCount || 0
+    : (line && Math.round(num(line.panels))) || p.panelCount || 0;
+  const pieces = parts ? num(part?.pieces) || p.pieces || 0 : (line && num(line.perPanel)) || p.pieces || 0;
+  // Piezas de la talla para ESTA orden.
+  const sizePieces = line
+    ? (line.pieces != null ? num(line.pieces) : num(line.panels) * num(line.perPanel))
+    : pieces * panelCount;
   const estilo = co ? co.modelo_code || co.style_no || co.style_code || co.estilo || "" : "";
   const tela = [marker?.fabricCode, marker?.fabricName].filter(Boolean).join(" ")
     || (co ? [co.fabric_code, co.fabric].filter(Boolean).join(" ") : "");
@@ -82,6 +92,7 @@ export default function TicketCard({ code: codeProp }) {
   if (lookup === "notfound") warnings.push(`${cutNo(p.cutId)} ya no existe.`);
   if (co && p.marker && !marker) warnings.push("La marcada ya no existe en la orden. Pida reimprimir.");
   if (co && marker && !line) warnings.push(`La talla ${p.talla} ya no está en esta marcada.`);
+  if (parts && !part) warnings.push(`El panel ${p.panelNo} ya no le toca a esta orden. Pida reimprimir.`);
   if (line && p.panelCount && p.panelCount !== panelCount)
     warnings.push(`El ticket dice ${p.panelCount} paneles; la marcada ahora tiene ${panelCount}. Pida reimprimir.`);
   if (co?.status === "cancelled") warnings.push("La orden de corte está cancelada.");
@@ -152,7 +163,7 @@ export default function TicketCard({ code: codeProp }) {
           </div>
           <div className="px-3 py-2">
             <div className="text-[11px] text-gray-500">Piezas de la talla</div>
-            <div className="text-2xl font-bold tabular-nums text-gray-800">{pieces && panelCount ? rnd(pieces * panelCount) : "—"}</div>
+            <div className="text-2xl font-bold tabular-nums text-gray-800">{sizePieces ? rnd(sizePieces) : "—"}</div>
           </div>
         </div>
 

@@ -171,7 +171,7 @@ const cutByTallaAcrossFabrics = (list, options, requiredKeys = []) => {
       const per = num(l.perPanel);
       if (p <= 0 || per <= 0) return;
       const key = String(l.talla);
-      bt.set(key, (bt.get(key) || 0) + p * per);
+      bt.set(key, (bt.get(key) || 0) + linePieces(l));
       panels.set(key, (panels.get(key) || 0) + p);
     });
   });
@@ -204,7 +204,11 @@ const buildMarkers = (co) => {
       const perPanel = l?.perPanel != null ? String(l.perPanel) : "";
       const panels =
         l?.panels != null ? String(l.panels) : num(perPanel) > 0 ? legacyPanels : "";
-      return { talla, panels, perPanel };
+      // Grupo con panel compartido: piezas exactas y detalle por panel.
+      const extra = {};
+      if (l?.pieces != null) extra.pieces = num(l.pieces);
+      if (Array.isArray(l?.parts) && l.parts.length) extra.parts = l.parts;
+      return { talla, panels, perPanel, ...extra };
     };
     const lines = sizes.map((s) => {
       const l = byTalla.get(s.talla);
@@ -233,7 +237,21 @@ const buildMarkers = (co) => {
   });
 };
 
-const linePieces = (l) => num(l.panels) * num(l.perPanel);
+// Piezas de una línea: las exactas si vienen (reparto de grupo por piezas);
+// si no, paneles × pzs/panel.
+const linePieces = (l) => (l.pieces != null ? num(l.pieces) : num(l.panels) * num(l.perPanel));
+// Tickets de una línea: uno por panel. Con panel compartido, cada parte trae
+// su número de panel del trazo (n de N) y las piezas de ESTA orden.
+const lineTickets = (l) => {
+  if (Array.isArray(l.parts) && l.parts.length) {
+    return l.parts.map((x) => ({ panelNo: num(x.panel) || null, panelCount: num(x.of) || null, pieces: num(x.pieces) }));
+  }
+  const per = num(l.perPanel);
+  const panels = Math.max(0, Math.round(num(l.panels)));
+  if (per <= 0) return [];
+  if (panels <= 0) return [{ panelNo: null, panelCount: null, pieces: per }];
+  return Array.from({ length: panels }, (_, i) => ({ panelNo: i + 1, panelCount: panels, pieces: per }));
+};
 const markerLines = (m) => m.lines.filter((l) => num(l.panels) > 0 && num(l.perPanel) > 0);
 const markerPanels = (m) => markerLines(m).reduce((s, l) => s + num(l.panels), 0);
 const markerTotal = (m) => m.lines.reduce((s, l) => s + linePieces(l), 0);
@@ -250,7 +268,7 @@ const markerConsumo = (m) => {
   return panels > 0 ? (num(m.longitud) / panels) * markerTotal(m) : 0;
 };
 const markerTickets = (m) =>
-  markerLines(m).reduce((s, l) => s + Math.max(0, Math.round(num(l.panels))), 0);
+  markerLines(m).reduce((s, l) => s + lineTickets(l).length, 0);
 
 const serializeMarkers = (list) =>
   list.map((m) => ({
@@ -273,6 +291,7 @@ const serializeMarkers = (list) =>
       panels: num(l.panels),
       perPanel: num(l.perPanel),
       pieces: linePieces(l),
+      ...(Array.isArray(l.parts) && l.parts.length ? { parts: l.parts } : {}),
     })),
   }));
 
@@ -560,7 +579,7 @@ export default function CutVerification() {
         const bt = new Map();
         arr.forEach((m) => markerLines(m).forEach((l) => {
           const k = String(l.talla);
-          bt.set(k, (bt.get(k) || 0) + num(l.panels) * num(l.perPanel));
+          bt.set(k, (bt.get(k) || 0) + linePieces(l));
         }));
         let c = 0;
         bt.forEach((v, k) => { c += Math.min(v, qty.get(k) || 0); });
@@ -882,6 +901,8 @@ export default function CutVerification() {
           fabricName: onlyMarker.fabricName,
           lines: markerLines(onlyMarker).map((l) => ({
             talla: l.talla, panels: num(l.panels), perPanel: num(l.perPanel),
+            ...(l.pieces != null ? { pieces: num(l.pieces) } : {}),
+            ...(Array.isArray(l.parts) && l.parts.length ? { parts: l.parts } : {}),
           })),
         }].filter((m) => m.lines.length > 0)
       : Array.isArray(co.markers) ? co.markers.filter((m) => Array.isArray(m.lines) && m.lines.length) : [];
@@ -893,17 +914,12 @@ export default function CutVerification() {
           [co.fabric_code, co.fabric].filter(Boolean).join(" ") ||
           "—";
         m.lines.forEach((l) => {
-          const per = num(l.perPanel);
-          const panels = Math.max(0, Math.round(l.panels != null ? num(l.panels) : num(m.panels)));
-          if (per <= 0) return;
           const quantity = pedidoMap.get(String(l.talla)) ?? 0;
-          if (panels > 0) {
-            for (let i = 1; i <= panels; i++) {
-              panelTickets.push({ talla: l.talla, quantity, panelNo: i, panelCount: panels, pieces: per, marker: m.name, markerId: m.id, tela: mTela });
-            }
-          } else {
-            panelTickets.push({ talla: l.talla, quantity, panelNo: null, panelCount: null, pieces: per, marker: m.name, markerId: m.id, tela: mTela });
-          }
+          // Marcadas guardadas antes tenían los paneles a nivel del trazo.
+          const line = l.panels != null ? l : { ...l, panels: m.panels };
+          lineTickets(line).forEach((t) => {
+            panelTickets.push({ talla: l.talla, quantity, ...t, marker: m.name, markerId: m.id, tela: mTela });
+          });
         });
       });
     } else {
@@ -1462,7 +1478,9 @@ export default function CutVerification() {
                                   <span className="text-xs font-bold text-blue-700">{rnd(pieces)} pzas</span>
                                 </div>
                                 <div className="mt-1.5 text-[11px] text-gray-500">
-                                  {rnd(linePanels)} panel(es) × {rnd(perPanel)} pzs/panel
+                                  {Array.isArray(l.parts) && l.parts.length
+                                    ? l.parts.map((x) => `P${x.panel}/${x.of}: ${rnd(x.pieces)}`).join(" · ")
+                                    : `${rnd(linePanels)} panel(es) × ${rnd(perPanel)} pzs/panel`}
                                 </div>
                               </div>
                             );

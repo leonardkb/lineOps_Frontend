@@ -14,7 +14,7 @@ export default function ContainerTile({ box: b, onClick }) {
         <span className="font-mono font-bold text-slate-900">{b.code}</span>
         <span className="text-[11px] text-slate-500">{b.location_code}</span>
       </div>
-      <div className="text-xs text-slate-500 mt-0.5">{num(b.stored)} rollos</div>
+      <div className="text-xs text-slate-500 mt-0.5">{b.stored != null ? `${num(b.stored)} rollos` : "—"}</div>
       <div className={cx("text-xs font-semibold mt-1", b.finished_at ? ACC_TEXT_CLS[accTone(Number(b.accuracy))] : "text-amber-700")}>
         {b.finished_at ? `${accText(Number(b.accuracy))} · hace ${num(age)} d` : "Nunca auditado"}
       </div>

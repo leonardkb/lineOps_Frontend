@@ -51,8 +51,8 @@ export default function AuditLog() {
     { label: "División", get: (a) => a.container_code },
     { label: "Auditó", get: (a) => a.finished_by_name || a.started_by_name || "" },
     { label: "Esperados", get: (a) => a.expected },
-    { label: "Encontrados", get: (a) => a.found },
-    { label: "Faltantes", get: (a) => a.missing },
+    { label: "Presentes", get: (a) => a.found },
+    { label: "No presentes", get: (a) => a.missing },
     { label: "Sobrantes", get: (a) => (a.extra || 0) + (a.unknown || 0) },
     { label: "Exactitud %", get: (a) => (a.status === "closed" ? a.accuracy : "") },
     { label: "Estado", get: (a) => STATUS[a.status]?.[0] || a.status },
@@ -84,7 +84,7 @@ export default function AuditLog() {
       <div className="px-4 py-2 bg-slate-50 text-sm text-slate-600 flex flex-wrap gap-x-6 gap-y-1">
         <span><b className="text-slate-900">{num(list.length)}</b> auditoría(s)</span>
         <span>Exactitud: <b className="text-slate-900">{accText(counted ? (found / counted) * 100 : null)}</b></span>
-        <span>Faltantes: <b className="text-red-700">{num(closed.reduce((s, a) => s + (a.missing || 0), 0))}</b></span>
+        <span>No presentes: <b className="text-red-700">{num(closed.reduce((s, a) => s + (a.missing || 0), 0))}</b></span>
         <span>Sobrantes: <b className="text-amber-700">{num(closed.reduce((s, a) => s + (a.extra || 0) + (a.unknown || 0), 0))}</b></span>
       </div>
       {err && <div className="m-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{err}</div>}
@@ -93,7 +93,7 @@ export default function AuditLog() {
           <thead className="text-xs text-slate-500 border-b border-slate-100">
             <tr className="text-left">
               {["Auditoría", "Fecha", "Tipo", "Contenedor", "Lugar · División", "Auditó"].map((h) => <th key={h} className="px-4 py-2.5 font-medium whitespace-nowrap">{h}</th>)}
-              {["Esperados", "Encontrados", "Faltantes", "Sobrantes", "Exactitud"].map((h) => <th key={h} className="px-4 py-2.5 font-medium text-right whitespace-nowrap">{h}</th>)}
+              {["Esperados", "Presentes", "No presentes", "Sobrantes", "Exactitud"].map((h) => <th key={h} className="px-4 py-2.5 font-medium text-right whitespace-nowrap">{h}</th>)}
               <th className="px-4 py-2.5 font-medium">Estado</th>
             </tr>
           </thead>

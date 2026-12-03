@@ -2,7 +2,7 @@
 // Dashboard, same layout as Almacén de Tela:
 //   greeting + date + «Actualizar»
 //   Recorrido de la auditoría de hoy   (TaskJourney: the daily task stage by stage)
-//   Resultados de los últimos 7/30/90 días: exactitud, contenedores auditados, faltantes,
+//   Resultados de los últimos 7/30/90 días: exactitud, contenedores auditados, no presentes,
 //   sobrantes (whole fabric warehouse, from /audits/summary — same cards as Auditoría)
 //   Pendientes · Contenedores de hoy · Hoy
 //   Auditorías de días anteriores
@@ -100,11 +100,11 @@ export default function Dashboard({ today, user, onGo }) {
             value={cov ? `${num(cov.audited)} / ${num(cov.boxes)}` : "·"}
             sub={cov?.boxes ? `${num((cov.audited / cov.boxes) * 100, 0)}% del almacén · ${num(st?.audits || 0)} auditoría(s)` : ""}
             onClick={() => onGo("fabric")} />
-          <StatCard icon={PackageX} label="Faltantes" tone={st?.missing ? "red" : "slate"}
+          <StatCard icon={PackageX} label="No presentes" tone={st?.missing ? "red" : "slate"}
             value={st ? num(st.missing) : "·"} sub="En el sistema, no en el contenedor" />
-          <StatCard icon={PackagePlus} label="Sobrantes / desconocidos" tone={st?.extra || st?.unknown ? "amber" : "slate"}
+          <StatCard icon={PackagePlus} label="Sobrantes" tone={st?.extra || st?.unknown ? "amber" : "slate"}
             value={st ? num(st.extra + st.unknown) : "·"}
-            sub={st ? `${num(st.extra)} en otro lugar · ${num(st.unknown)} sin registro` : ""} />
+            sub={st ? `${num(st.extra)} de otro lugar · ${num(st.unknown)} sin registro` : ""} />
         </div>
       </div>
 

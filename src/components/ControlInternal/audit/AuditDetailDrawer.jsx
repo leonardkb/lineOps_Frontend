@@ -21,7 +21,7 @@ export default function AuditDetailDrawer({ id, onClose }) {
             : (
               <>
                 {d.audit.status === "open" && <Banner kind="warn">Auditoría en curso: solo se muestran los rollos escaneados hasta ahora.</Banner>}
-                <AuditResult audit={d.audit} items={d.items} />
+                <AuditResult key={d.audit.id} audit={d.audit} items={d.items || []} boxNow={d.box_now || null} />
               </>
             )}
         </div>
