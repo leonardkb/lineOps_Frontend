@@ -17,13 +17,17 @@
 //                             room, «Mover al lugar temporal» with a written reason.
 //   3. Lugar temporal         Rolls waiting in the temporary place, with their
 //                             reason. Same container + spot scan to store them.
+//   «Etiquetas por contenedor» (header, and on the banner after a save):
+//                             choose a container (scan F05 / A05 / a roll inside,
+//                             or pick it) → its stored rolls, all selected → print
+//                             all or only some (FabricContainerLabels).
 //
 // Backend: GET /reception, POST /reception/arrive, /reception/import, /reception/identify,
 // /rolls/put-away, /rolls/to-temporary, /rolls/:id/undo-arrival.
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   RefreshCw, RotateCcw, CheckCircle2, AlertCircle, AlertTriangle, ChevronDown,
-  PackageCheck, Truck, Boxes, MapPin, Box, Clock, Check, Search, X, ArrowRight, FileSpreadsheet, Printer, ScanLine,
+  PackageCheck, Truck, Boxes, MapPin, Box, Clock, Check, Search, X, ArrowRight, FileSpreadsheet, Printer, ScanLine, Tag,
 } from "lucide-react";
 import {
   api, post, num, cx, beep, vibrate, Card, CardHeader, Button, PageHeader, Modal,
@@ -31,6 +35,7 @@ import {
 } from "./fabricShared";
 import FabricRollsUpload from "./FabricRollsUpload";
 import FabricLabelPrint from "./FabricLabelPrint";
+import FabricContainerLabels from "./FabricContainerLabels";
 
 const UNREQ_KEY = "fabricAllowUnrequested";
 const TAB_KEY = "fabricReceptionTab";
@@ -78,6 +83,9 @@ export default function FabricReceiveScan({ onNavigate = () => {} }) {
   const [loading, setLoading] = useState(true);
   // Spot + container chosen in sections 2 and 3 (kept when switching between them).
   const [target, setTarget] = useState({ spot: null, box: null });
+  // «Etiquetas por contenedor»: null = closed; { boxId } opens it (boxId null = choose).
+  const [boxLabels, setBoxLabels] = useState(null);
+  const printBox = (boxId = null) => setBoxLabels({ boxId });
 
   useEffect(() => { store.set(TAB_KEY, tab); }, [tab]);
 
@@ -116,8 +124,12 @@ export default function FabricReceiveScan({ onNavigate = () => {} }) {
       <PageHeader
         title="Recepción de rollos"
         subtitle="Escanee los rollos que llegaron, guárdelos en un contenedor y, si no hay espacio, déjelos en el lugar temporal con el motivo."
-        actions={<Button variant="secondary" icon={RefreshCw} loading={loading} onClick={() => load()}>Actualizar</Button>}
+        actions={<>
+          <Button variant="secondary" icon={Tag} onClick={() => printBox()}>Etiquetas por contenedor</Button>
+          <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={() => load()}>Actualizar</Button>
+        </>}
       />
+      <FabricContainerLabels open={!!boxLabels} initialBoxId={boxLabels?.boxId || null} onClose={() => setBoxLabels(null)} />
 
       <div role="tablist" aria-label="Secciones de recepción" className="grid grid-cols-3 gap-1 rounded-2xl bg-slate-100 p-1">
         {tabs.map((t) => {
@@ -155,11 +167,12 @@ export default function FabricReceiveScan({ onNavigate = () => {} }) {
       )}
       {tab === "assign" && (
         <PutAwaySection key="assign" mode="arrived" rolls={data.arrived} data={data} setData={setData}
-          reload={() => load(true)} target={target} setTarget={setTarget} goScan={() => setTab("scan")} goTemporary={() => setTab("temporary")} />
+          reload={() => load(true)} target={target} setTarget={setTarget} goScan={() => setTab("scan")} goTemporary={() => setTab("temporary")}
+          onPrintBox={printBox} />
       )}
       {tab === "temporary" && (
         <PutAwaySection key="temporary" mode="temporary" rolls={data.temporary} data={data} setData={setData}
-          reload={() => load(true)} target={target} setTarget={setTarget} goScan={() => setTab("scan")} />
+          reload={() => load(true)} target={target} setTarget={setTarget} goScan={() => setTab("scan")} onPrintBox={printBox} />
       )}
     </div>
   );
@@ -634,7 +647,7 @@ function AfterUpload({ after, onPrint, onSkip, onStart }) {
 // ===========================================================================
 // 2. Asignar a contenedor  /  3. Lugar temporal
 // ===========================================================================
-function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget, goScan, goTemporary }) {
+function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget, goScan, goTemporary, onPrintBox }) {
   const confirm = useConfirm();
   const openRoll = useRollDrawer();
   const isTemp = mode === "temporary";
@@ -793,7 +806,7 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
       mine.remove(ids); setMineIds(mine.get());
       setSelected(new Set());
       say({
-        kind: "saved", title: `${d.saved} rollo(s) guardados en ${box.code}`,
+        kind: "saved", title: `${d.saved} rollo(s) guardados en ${box.code}`, boxId: box.id, boxCode: box.code,
         text: `Lugar ${spot?.code || d.box?.location_code || "—"}${d.box ? ` · ${d.box.stored} rollos en el contenedor` : ""}${d.skipped ? ` · ${d.skipped} ya no esperaban contenedor` : ""}`,
       });
       notifyChange();
@@ -843,7 +856,15 @@ function PutAwaySection({ mode, rolls, data, setData, reload, target, setTarget,
           )}
         </Card>
 
-        <ResultBanner r={result} />
+        <ResultBanner r={result}>
+          {result?.kind === "saved" && result.boxId && onPrintBox && (
+            <div className="mt-3">
+              <Button size="sm" variant="secondary" icon={Printer} onClick={() => onPrintBox(result.boxId)}>
+                Imprimir etiquetas de {result.boxCode}
+              </Button>
+            </div>
+          )}
+        </ResultBanner>
 
         {isTemp ? (
           rolls.length > 0 && space.free > 0 && (

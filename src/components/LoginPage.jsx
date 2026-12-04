@@ -29,7 +29,12 @@ export default function LoginPage() {
 
       const roleNorm = normalizeRole(user?.role);
 
-      localStorage.setItem("token", response.data.token);
+      // The token is now in an httpOnly cookie set by the server; JavaScript
+      // can't read it. Only the user's name/role is kept here, for the screens.
+            // Placeholder only: the real token is in the httpOnly cookie.
+      // Old pages check that "token" exists; this keeps them working.
+      // The server ignores this value and uses the cookie instead.
+      localStorage.setItem("token", "cookie");
       localStorage.setItem("user", JSON.stringify(user));
 
       navigate(ROLE_HOME[roleNorm] || "/", { replace: true });
@@ -38,7 +43,7 @@ export default function LoginPage() {
         setError(err.response.data.error || "Error al iniciar sesión");
       } else if (err.code === "ERR_NETWORK") {
         setError(
-          "No se puede conectar al servidor. Verifique que el backend esté ejecutándose en el puerto 5000."
+          "No se puede conectar al servidor. Intente nuevamente."
         );
       } else {
         setError("Error de red. Intente nuevamente.");

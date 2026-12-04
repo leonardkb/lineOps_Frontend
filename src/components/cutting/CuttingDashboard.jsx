@@ -9,6 +9,7 @@ import * as ExcelJS from "exceljs";
 import { API_URL } from "../../lib/masterCodeCatalog";
 import { colorForWO } from "../../lib/workOrderColors";
 import CutRequestButton from "./CutRequestButton";
+import CutConsumptionReport from "./CutConsumptionReport";
 
 const authHeaders = () => ({
   "Content-Type": "application/json",
@@ -582,6 +583,8 @@ export default function CuttingDashboard() {
         <div className="flex items-center gap-2">
           {/* Pedir a planeación que asigne una orden a corte */}
           <CutRequestButton />
+          {/* Reporte de consumos por cliente y día / semana / mes */}
+          <CutConsumptionReport cutOrders={cutOrders} />
           <button
             onClick={exportExcel}
             disabled={totalMarkers === 0}

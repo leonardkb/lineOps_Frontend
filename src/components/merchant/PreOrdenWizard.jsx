@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   Layers, Users, Scissors, Check, X, AlertCircle, RefreshCw,
   ChevronLeft, ChevronRight, Plus, ClipboardList,
@@ -78,7 +78,15 @@ function Info({ label, value }) {
 
 export default function PreOrdenWizard() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [step, setStep] = useState(1);
+
+  // Modo edición: /pre-orden-wizard?id=123 abre la pre-orden existente y la
+  // guarda con PUT en lugar de crear una nueva.
+  const editId = new URLSearchParams(location.search).get("id");
+  const isEdit = !!editId;
+  const [editing, setEditing] = useState(null);   // la pre-orden cargada
+  const [loadingEdit, setLoadingEdit] = useState(isEdit);
 
   // catálogos
   const [customers, setCustomers] = useState([]);
@@ -115,17 +123,55 @@ export default function PreOrdenWizard() {
   useEffect(() => {
     (async () => {
       try {
-        const [custRes, seqRes] = await Promise.all([
-          fetch(`${API_URL}/api/customers`, { headers: authHeaders() }),
-          fetch(`${API_URL}/api/pre-orders/next-number`, { headers: authHeaders() }),
-        ]);
+        const custRes = await fetch(`${API_URL}/api/customers`, { headers: authHeaders() });
         if (custRes.ok) setCustomers((await custRes.json()).customers || []);
-        if (seqRes.ok) setPreSeq((await seqRes.json()).sequence || "");
+        // Al editar, el número ya existe: no se pide el siguiente.
+        if (!isEdit) {
+          const seqRes = await fetch(`${API_URL}/api/pre-orders/next-number`, { headers: authHeaders() });
+          if (seqRes.ok) setPreSeq((await seqRes.json()).sequence || "");
+        }
       } catch {
         showToast("No se pudieron cargar los catálogos", true);
       }
     })();
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Modo edición: carga la pre-orden y llena los tres pasos.
+  useEffect(() => {
+    if (!editId) return;
+    (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/pre-orders/${editId}`, { headers: authHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "No se pudo cargar la pre-orden");
+        const p = data.preOrder;
+        if (p.status !== "pending") {
+          throw new Error(`${p.pre_order_no} ya no está pendiente y no se puede editar`);
+        }
+        setEditing(p);
+        setPreSeq(p.pre_order_no || "");
+        // tipo, modelo y correlativo se fijan juntos, así el auto-correlativo
+        // no pisa el que ya trae la pre-orden.
+        setTipo(p.tipo || "");
+        setModelo(p.modelo || "");
+        setCorrelativo(p.correlativo || "");
+        setEstilo(p.estilo || "");
+        setDescription(p.style_description || "");
+        setCustomerId(p.customer_id ? String(p.customer_id) : "");
+        setClienteCode(p.cliente_code || "");
+        setCustomerPo(p.customer_po || "");
+        setPieces(p.pieces != null ? String(parseInt(p.pieces, 10) || "") : "");
+        setSam(Number(p.sam_minutes) > 0 ? String(p.sam_minutes) : "");
+        setTargetDate(p.target_date ? String(p.target_date).slice(0, 10) : "");
+        setNotes(p.notes || "");
+      } catch (err) {
+        showToast(err.message, true);
+        setTimeout(() => navigate("/pre-ordenes"), 1500);
+      } finally {
+        setLoadingEdit(false);
+      }
+    })();
+  }, [editId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // El correlativo se sugiere solo, igual que en la orden completa: así la
   // pre-orden ya nace con el mismo estilo que después llevará la PO.
@@ -164,7 +210,7 @@ export default function PreOrdenWizard() {
     if (s === 3) return piecesNum > 0;
     return true;
   };
-  const canCreate = [1, 2, 3].every(stepValid) && !saving;
+  const canCreate = [1, 2, 3].every(stepValid) && !saving && !loadingEdit && (!isEdit || !!editing);
 
   const missing = [
     !tipo && "Tipo (paso 1)",
@@ -182,8 +228,8 @@ export default function PreOrdenWizard() {
     if (!canCreate) return;
     setSaving(true);
     try {
-      const res = await fetch(`${API_URL}/api/pre-orders`, {
-        method: "POST",
+      const res = await fetch(isEdit ? `${API_URL}/api/pre-orders/${editId}` : `${API_URL}/api/pre-orders`, {
+        method: isEdit ? "PUT" : "POST",
         headers: authHeaders(),
         body: JSON.stringify({
           tipo, modelo, correlativo,
@@ -199,9 +245,9 @@ export default function PreOrdenWizard() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "No se pudo crear la pre-orden");
+      if (!res.ok) throw new Error(data.error || (isEdit ? "No se pudo guardar la pre-orden" : "No se pudo crear la pre-orden"));
 
-      showToast(`Pre-orden ${data.preOrder.pre_order_no} creada`);
+      showToast(`Pre-orden ${data.preOrder?.pre_order_no || preSeq} ${isEdit ? "actualizada" : "creada"}`);
       // El siguiente paso natural es verla en el listado, donde vive el botón
       // "Completar a PO".
       setTimeout(() => navigate("/pre-ordenes"), 900);
@@ -213,7 +259,10 @@ export default function PreOrdenWizard() {
 
   return (
     <div className="min-h-screen bg-slate-100">
-      <MerchantNavbar title="Nueva pre-orden" showRefresh={false} />
+      <MerchantNavbar
+        title={isEdit ? `Editar ${editing?.pre_order_no || "pre-orden"}` : "Nueva pre-orden"}
+        showRefresh={false}
+      />
 
       <main className="max-w-3xl mx-auto px-6 py-8 space-y-6">
         {/* Qué es esto, en una línea */}
@@ -224,7 +273,10 @@ export default function PreOrdenWizard() {
             <b> SAM</b> si ya lo tienes, para ver la carga comprometida en el tablero). Tallas,
             colores, telas y entregas se agregan después, al completarla y convertirla
             en orden de producción.
-            {preSeq && <> El número será <span className="font-mono font-bold text-slate-800">{preSeq}</span>.</>}
+            {preSeq && (isEdit
+              ? <> Estás editando <span className="font-mono font-bold text-slate-800">{preSeq}</span>.</>
+              : <> El número será <span className="font-mono font-bold text-slate-800">{preSeq}</span>.</>)}
+            {loadingEdit && <span className="ml-1 text-slate-400">Cargando…</span>}
           </p>
         </div>
 
@@ -392,7 +444,7 @@ export default function PreOrdenWizard() {
               </div>
             </SectionCard>
 
-            <SectionCard icon={ClipboardList} title="Revisar y crear" subtitle="Así queda la pre-orden">
+            <SectionCard icon={ClipboardList} title={isEdit ? "Revisar y guardar" : "Revisar y crear"} subtitle="Así queda la pre-orden">
               <div className="rounded-lg bg-slate-900 text-white px-4 py-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
                 <div>
                   <span className="text-[11px] uppercase tracking-widest text-slate-400">N° de pre-orden</span>
@@ -445,7 +497,11 @@ export default function PreOrdenWizard() {
             <button type="button" onClick={handleCreate} disabled={!canCreate}
               className={`inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-semibold transition-all
                 ${canCreate ? "bg-slate-900 text-white hover:bg-slate-700 shadow-lg" : "bg-slate-200 text-slate-400 cursor-not-allowed"}`}>
-              {saving ? (<><RefreshCw size={16} className="animate-spin" /> Creando…</>) : (<><Plus size={16} /> Crear pre-orden</>)}
+              {saving
+                ? (<><RefreshCw size={16} className="animate-spin" /> {isEdit ? "Guardando…" : "Creando…"}</>)
+                : isEdit
+                  ? (<><Check size={16} /> Guardar cambios</>)
+                  : (<><Plus size={16} /> Crear pre-orden</>)}
             </button>
           )}
         </div>

@@ -9,7 +9,7 @@
 // to a container's panel; query fills the search (top-bar search).
 // Control interno does not see roll counts of containers it has not just audited
 // (blind count): those show «—».
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, Fragment } from "react";
 import { Search, RefreshCw, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, CalendarCheck, ScanLine } from "lucide-react";
 import {
   api, cx, num, accText, accTone, fmtDateTime, KIND_LABEL, ACC_GOOD, ymd,
@@ -38,6 +38,12 @@ const TONE = {
   never: { box: "bg-white border-slate-300", text: "text-slate-500", label: "Sin auditoría" },
   empty: { box: "bg-slate-50/50 border-dashed border-slate-300", text: "text-slate-400", label: "Lugar vacío" },
 };
+
+// Rack sizing. Positions stretch to fill the available width (never narrower than
+// SLOT_W, then the rack scrolls sideways) so a whole rack fits on a laptop.
+const ROW_H = "h-[104px]";
+const SLOT_W = "flex-1 min-w-[92px]";
+const UPRIGHT = "w-2 sm:w-2.5 shrink-0";
 
 export default function ContainerRackView({ onAudit = null, query = "" }) {
   const [data, setData] = useState(null);
@@ -111,33 +117,34 @@ export default function ContainerRackView({ onAudit = null, query = "" }) {
           const placedHere = d.cells.filter((c) => c.box_id).length;
           return (
             <Card key={d.id} className="p-4 sm:p-5 overflow-hidden">
-              <div className="flex items-baseline gap-2 mb-3">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mb-3">
                 <span className="text-lg font-semibold text-slate-900">Rack {d.code}</span>
                 {d.name && <span className="text-sm text-slate-500">{d.name}</span>}
                 <span className="ml-auto text-xs text-slate-500">{num(placedHere)} contenedores · {num(d.slots)} posiciones</span>
               </div>
-              <div className="flex flex-col xl:flex-row gap-5 items-start">
+              {/* Rack on the left (scrolls sideways), analytics on the right; stacked only on phones */}
+              <div className="flex flex-col md:flex-row gap-4 xl:gap-5 md:items-start">
               <div className="overflow-x-auto pb-1 min-w-0 flex-1">
-                <div className="inline-flex">
-                  {/* Level labels */}
-                  <div className="flex flex-col pr-2">
+                <div className="flex">
+                  {/* Level labels: stay visible while the rack scrolls */}
+                  <div className="sticky left-0 z-10 bg-white flex flex-col pr-1.5 sm:pr-2 shrink-0">
                     {levels.map((lv) => (
-                      <div key={lv} className="h-[104px] flex items-center text-xs font-semibold text-slate-400 w-14">{levelName(lv, d.levels)}</div>
+                      <div key={lv} className={cx(ROW_H, "flex items-center text-[11px] sm:text-xs font-semibold text-slate-400 w-10 sm:w-14")}>{levelName(lv, d.levels)}</div>
                     ))}
                     <div className="h-6" />
                   </div>
                   {/* Frame: blue uprights, orange beams */}
-                  <div>
+                  <div className="flex-1">
                     <div className="flex">
-                      <div className="w-2.5 bg-sky-700 rounded-t-sm shrink-0" />
+                      <div className={cx(UPRIGHT, "bg-sky-700 rounded-t-sm")} />
                       {slots.map((s) => (
-                        <div key={s} className="flex">
-                          <div className="flex flex-col">
+                        <Fragment key={s}>
+                          <div className={cx(SLOT_W, "flex flex-col")}>
                             {levels.map((lv) => {
                               const c = at(d, lv, s);
                               return (
-                                <div key={lv} className="h-[104px] w-[132px] flex flex-col justify-end">
-                                  <div className="flex-1 px-1.5 pt-2 pb-1">
+                                <div key={lv} className={cx(ROW_H, "flex flex-col justify-end")}>
+                                  <div className="flex-1 min-h-0 px-1 sm:px-1.5 pt-2 pb-1">
                                     {c ? <Cell c={c} mode={mode} hit={hit(c)} today={c.box_code && todayBoxes.has(c.box_code)} onClick={() => setSel({ d, c })} />
                                       : <div className="h-full rounded-md" />}
                                   </div>
@@ -146,14 +153,22 @@ export default function ContainerRackView({ onAudit = null, query = "" }) {
                               );
                             })}
                           </div>
-                          <div className="w-2.5 bg-sky-700 shrink-0" />
-                        </div>
+                          <div className={cx(UPRIGHT, "bg-sky-700")} />
+                        </Fragment>
                       ))}
                     </div>
-                    {/* Floor + position numbers */}
+                    {/* Floor + position numbers (same columns as the frame) */}
                     <div className="h-1.5 bg-slate-400 rounded-b" />
-                    <div className="flex pl-2.5">
-                      {slots.map((s) => <div key={s} className="w-[142px] text-center text-[11px] text-slate-400 pt-1">Posición {s}</div>)}
+                    <div className="flex">
+                      <div className={UPRIGHT} />
+                      {slots.map((s) => (
+                        <Fragment key={s}>
+                          <div className={cx(SLOT_W, "text-center text-[11px] text-slate-400 pt-1 whitespace-nowrap")}>
+                            <span className="hidden md:inline">Posición </span><span className="md:hidden">P</span>{s}
+                          </div>
+                          <div className={UPRIGHT} />
+                        </Fragment>
+                      ))}
                     </div>
                   </div>
                 </div>
@@ -187,7 +202,7 @@ function RackAnalytics({ d, mode, onPick }) {
   const avg = audited.length ? audited.reduce((s, c) => s + Number(accOf(c)), 0) / audited.length : null;
   const green = audited.filter((c) => Number(accOf(c)) >= ACC_GOOD).length;
   return (
-    <div className="w-full xl:w-80 shrink-0 rounded-xl ring-1 ring-slate-200 bg-slate-50/60 overflow-hidden">
+    <div className="w-full md:w-64 lg:w-72 xl:w-80 shrink-0 rounded-xl ring-1 ring-slate-200 bg-slate-50/60 overflow-hidden">
       <div className="grid grid-cols-3 divide-x divide-slate-200 bg-white border-b border-slate-200">
         {[["Auditados", `${num(audited.length)}/${num(placed.length)}`, "text-slate-900"],
           ["Rollos", hidden ? "—" : num(rolls), "text-slate-900"],
@@ -231,15 +246,15 @@ function Cell({ c, mode, hit, today, onClick }) {
   const acc = mode === "ci" ? c.ci_accuracy : c.accuracy;
   return (
     <button onClick={onClick} title={`${c.location_code}${c.box_code ? ` · ${c.box_code}` : " · vacío"}`}
-      className={cx("relative h-full w-full rounded-md border-2 px-2 py-1.5 text-left transition hover:-translate-y-0.5 hover:shadow-md",
+      className={cx("relative h-full w-full min-w-0 overflow-hidden rounded-md border-2 px-1.5 sm:px-2 py-1.5 text-left transition hover:-translate-y-0.5 hover:shadow-md",
         T.box, hit && "ring-4 ring-indigo-400 ring-offset-1")}>
       {today && <CalendarCheck className="absolute top-1 right-1 w-3.5 h-3.5 text-indigo-600" />}
-      <div className="text-[10px] text-slate-500">{c.location_code}</div>
+      <div className="text-[10px] text-slate-500 truncate pr-4">{c.location_code}</div>
       {c.box_id ? (
         <>
-          <div className="font-mono text-base font-bold text-slate-900 leading-tight">{c.box_code}</div>
-          <div className="text-[11px] text-slate-500">{rollsText(c.stored)}</div>
-          <div className={cx("text-[11px] font-semibold", T.text)}>{tone === "never" ? "Sin auditoría" : accText(acc)}</div>
+          <div className="font-mono text-sm sm:text-base font-bold text-slate-900 leading-tight truncate">{c.box_code}</div>
+          <div className="text-[10px] sm:text-[11px] text-slate-500 truncate">{rollsText(c.stored)}</div>
+          <div className={cx("text-[10px] sm:text-[11px] font-semibold truncate", T.text)}>{tone === "never" ? "Sin auditoría" : accText(acc)}</div>
         </>
       ) : <div className="text-xs text-slate-400 mt-2">Vacío</div>}
     </button>
@@ -290,19 +305,26 @@ function CellDrawer({ sel, mode, at, onClose, onPick, onAudit, onStartAudit }) {
           {c.box_id && (
             <div className="space-y-2">
               <div className="text-sm font-semibold text-slate-800">Últimas auditorías</div>
-              {[["Control interno", c.ci_audit_id, c.ci_audit_code, c.ci_kind, c.ci_accuracy, c.ci_finished_at],
-                ["Cualquier equipo", c.audit_id, c.audit_code, c.audit_kind, c.accuracy, c.finished_at]].map(([l, id, code, kind, acc, when]) => (
-                <button key={l} disabled={!id} onClick={() => onAudit(id)}
-                  className="w-full rounded-xl ring-1 ring-slate-200 px-3 py-2.5 flex items-center gap-3 text-left hover:bg-slate-50 disabled:hover:bg-transparent">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs text-slate-500">{l}</span>
-                    <span className="block text-sm text-slate-800">
-                      {id ? <><span className="font-mono font-semibold text-indigo-700">{code || "—"}</span> · {KIND_LABEL[kind] || kind} · {fmtDateTime(when)}</> : "Nunca auditado"}
+              {[["Control interno", c.ci_audit_id, c.ci_audit_code, c.ci_kind, c.ci_accuracy, c.ci_finished_at, c.ci_audit_viewable],
+                ["Cualquier equipo", c.audit_id, c.audit_code, c.audit_kind, c.accuracy, c.finished_at, c.audit_viewable]].map(([l, id, code, kind, acc, when, viewable]) => {
+                // Control interno opens only its own audits: the server flags the others
+                // (viewable === false). undefined = older server, keep the old behaviour.
+                const canOpen = !!id && viewable !== false;
+                return (
+                  <button key={l} disabled={!canOpen} onClick={() => canOpen && onAudit(id)}
+                    title={id && !canOpen ? "La hizo otro usuario: solo puede abrir sus propias auditorías" : undefined}
+                    className="w-full rounded-xl ring-1 ring-slate-200 px-3 py-2.5 flex items-center gap-3 text-left hover:bg-slate-50 disabled:hover:bg-transparent disabled:cursor-default">
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-xs text-slate-500">{l}</span>
+                      <span className="block text-sm text-slate-800">
+                        {id ? <><span className={cx("font-mono font-semibold", canOpen ? "text-indigo-700" : "text-slate-500")}>{code || "—"}</span> · {KIND_LABEL[kind] || kind} · {fmtDateTime(when)}</> : "Nunca auditado"}
+                      </span>
+                      {id && !canOpen && <span className="block text-[11px] text-slate-400">Hecha por otro usuario · no se puede abrir</span>}
                     </span>
-                  </span>
-                  {id && <Pill tone={accTone(acc)}>{accText(acc)}</Pill>}
-                </button>
-              ))}
+                    {id && <Pill tone={accTone(acc)}>{accText(acc)}</Pill>}
+                  </button>
+                );
+              })}
               {(c.missing || 0) + (c.extra || 0) + (c.unknown || 0) > 0 && (
                 <div className="text-xs text-slate-500">Última auditoría: {num(c.missing)} no presente(s) · {num((c.extra || 0) + (c.unknown || 0))} sobrante(s)</div>
               )}

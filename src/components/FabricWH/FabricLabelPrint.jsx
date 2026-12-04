@@ -20,7 +20,7 @@
 //
 // Needs:  npm i qrcode jsbarcode   (loaded only when labels are drawn)
 import { useState, useEffect, useMemo } from "react";
-import { Printer, Search, X, AlertCircle } from "lucide-react";
+import { Printer, Search, X, AlertCircle, ArrowLeft } from "lucide-react";
 import { num, cx, Modal, Button, Pill, STATUS } from "./fabricShared";
 
 const SIZES = {
@@ -176,8 +176,10 @@ function printHtml(html) {
 
 // ---------------------------------------------------------------------------
 // Dialog. rolls = the rolls to choose from; preselect = ids checked on open.
+// onBack (optional) adds a «← backLabel» button to the footer (e.g. to choose
+// another container in FabricContainerLabels).
 // ---------------------------------------------------------------------------
-export default function FabricLabelPrint({ open, onClose, rolls = [], preselect = null, title = "Imprimir etiquetas" }) {
+export default function FabricLabelPrint({ open, onClose, rolls = [], preselect = null, title = "Imprimir etiquetas", onBack = null, backLabel = "Atrás" }) {
   const [size, setSize] = useState(() => { try { return localStorage.getItem(SIZE_KEY) || "100x70"; } catch { return "100x70"; } });
   const [copies, setCopies] = useState(1);
   const [q, setQ] = useState("");
@@ -261,6 +263,7 @@ export default function FabricLabelPrint({ open, onClose, rolls = [], preselect 
       size="xl"
       footer={
         <>
+          {onBack && <Button variant="ghost" icon={ArrowLeft} onClick={onBack}>{backLabel}</Button>}
           <span className="mr-auto self-center text-sm text-slate-500">
             {chosen.length} rollo(s){copies > 1 ? ` × ${copies}` : ""} · {total} etiqueta(s)
           </span>
@@ -365,4 +368,4 @@ export default function FabricLabelPrint({ open, onClose, rolls = [], preselect 
       </div>
     </Modal>
   );
-}6
+}

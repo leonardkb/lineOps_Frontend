@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Plus, Search, ArrowRight, Trash2, Ban, ClipboardList, Package, Check, TrendingUp } from "lucide-react";
+import { Plus, Search, ArrowRight, Trash2, Ban, ClipboardList, Package, Check, TrendingUp, Pencil } from "lucide-react";
 import { API_URL } from "../../lib/masterCodeCatalog";
 
 /* -----------------------------------------------------------------------
@@ -171,6 +171,9 @@ export default function PreOrdenesPanel({
   // y, al crear la(s) PO(s), la marca como convertida.
   const complete = (row) => navigate(`/nuevo-orden-wizard?preOrderId=${row.id}`);
 
+  // Editar abre el mismo wizard de pre-orden con los datos cargados.
+  const edit = (row) => navigate(`/pre-orden-wizard?id=${row.id}`);
+
   return (
     <div className="space-y-5">
       {/* Filtros por estado + búsqueda */}
@@ -335,6 +338,19 @@ export default function PreOrdenesPanel({
                               <Ban size={15} />
                             </button>
                           </>
+                        )}
+                        {/* Solo las pendientes puras se editan: una parcial ya
+                            tiene POs reales con ese estilo y cliente. */}
+                        {r.status === "pending" && (
+                          <button
+                            type="button"
+                            onClick={() => edit(r)}
+                            disabled={busyId === r.id}
+                            title="Editar"
+                            className="p-1.5 rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+                          >
+                            <Pencil size={15} />
+                          </button>
                         )}
                         {/* Solo las pendientes puras se eliminan: una parcial ya
                             tiene POs reales, así que se conserva como rastro. */}

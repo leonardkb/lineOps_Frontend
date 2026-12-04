@@ -108,22 +108,30 @@ export default function UrgentChangeModal({
   const balanceOfWo = (woId) => balRowsOf(woId).reduce((t, r) => t + (Number(r.balance) || 0), 0);
   // ---- casillas futuras de la orden destino (para adelantar piezas) ------
   const futKey = (r) => `${r.line_no}|${String(r.assigned_date).slice(0, 10)}`;
-  const futRowsOf = (woId) =>
+  // Piezas de una casilla futura; con `color` (cambio de color) sólo las de
+  // ese color, que son las únicas que el servidor adelanta.
+  const futQty = (r, color) => {
+    if (color === undefined) return Number(r.assigned) || 0;
+    const c = norm(color);
+    if (r.by_color) return Number(r.by_color[c]) || 0;
+    return (r.colors || []).map(norm).includes(c) ? Number(r.assigned) || 0 : 0;
+  };
+  const futRowsOf = (woId, color) =>
     srvFut
-      .filter((r) => Number(r.work_order_id) === Number(woId) && Number(r.assigned) > 0
+      .filter((r) => Number(r.work_order_id) === Number(woId) && futQty(r, color) > 0
         && !(String(r.line_no) === String(a.line_no) && String(r.assigned_date).slice(0, 10) === srcDay))
       // Las más lejanas primero: adelantarlas mueve menos el plan cercano.
       .sort((x, y) => String(y.assigned_date).localeCompare(String(x.assigned_date)) || String(x.line_no).localeCompare(String(y.line_no)));
-  const futureOfWo = (woId) => futRowsOf(woId).reduce((t, r) => t + (Number(r.assigned) || 0), 0);
+  const futureOfWo = (woId, color) => futRowsOf(woId, color).reduce((t, r) => t + futQty(r, color), 0);
   // Marca casillas futuras (de la más lejana a la más cercana) hasta cubrir lo
   // que falta después de lo libre y los saldos.
-  const autoPickFuture = (woId, have) => {
+  const autoPickFuture = (woId, have, color) => {
     const next = new Set();
     let h = have;
-    for (const r of futRowsOf(woId)) {
+    for (const r of futRowsOf(woId, color)) {
       if (h >= movable) break;
       next.add(futKey(r));
-      h += Number(r.assigned) || 0;
+      h += futQty(r, color);
     }
     setPickedFut(next);
     return h;
@@ -162,10 +170,10 @@ export default function UrgentChangeModal({
         o.colors.forEach((c) => {
           if (o.own && c.color === norm(a.color)) return;
           const free = o.own ? c.free : c.free == null ? o.free : Math.min(c.free, o.free);
-          out.push({ woId: o.id, woNo: o.work_order_no, po: o.customer_po, color: c.color, free, own: o.own, bal: balanceOfWo(o.id) });
+          out.push({ woId: o.id, woNo: o.work_order_no, po: o.customer_po, color: c.color, free, own: o.own, bal: balanceOfWo(o.id), fut: futureOfWo(o.id, c.color) });
         });
       });
-      const avail = (x) => x.free == null || x.free > 0 || x.bal > 0;
+      const avail = (x) => x.free == null || x.free > 0 || x.bal > 0 || x.fut > 0;
       return out.sort((x, y) =>
         Number(avail(y)) - Number(avail(x)) || Number(y.own) - Number(x.own)
         || (y.free ?? 1e9) - (x.free ?? 1e9) || x.color.localeCompare(y.color));
@@ -185,15 +193,15 @@ export default function UrgentChangeModal({
           const free = w.id === srcWo.id
             ? colorFree
             : colorFree == null ? orderFree : Math.min(colorFree, orderFree);
-          out.push({ woId: w.id, woNo: w.work_order_no, po: w.customer_po, color: c.color, free, own: w.id === srcWo.id, bal: balanceOfWo(w.id) });
+          out.push({ woId: w.id, woNo: w.work_order_no, po: w.customer_po, color: c.color, free, own: w.id === srcWo.id, bal: balanceOfWo(w.id), fut: futureOfWo(w.id, c.color) });
         });
       });
-    const avail = (x) => x.free == null || x.free > 0 || x.bal > 0;
+    const avail = (x) => x.free == null || x.free > 0 || x.bal > 0 || x.fut > 0;
     return out.sort((x, y) =>
       Number(avail(y)) - Number(avail(x)) || Number(y.own) - Number(x.own)
       || (y.free ?? 1e9) - (x.free ?? 1e9) || x.color.localeCompare(y.color));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [srvOrders, srcWo, workOrders, assignments, a.color, balSource]);
+  }, [srvOrders, srcWo, workOrders, assignments, a.color, balSource, srvFut]);
   const pickedChoice = mode === "color"
     ? colorChoices.find((c) => c.color === newColor && c.woId === (targetId ?? srcWo?.id)) || null
     : null;
@@ -201,7 +209,9 @@ export default function UrgentChangeModal({
     setPickedFut(new Set());
     setTargetId(c.own ? null : c.woId);
     setNewColor(c.color);
-    const have = autoPickBalances(c.woId, c.free);
+    const haveBal = autoPickBalances(c.woId, c.free);
+    // Si con lo libre y los saldos no alcanza, adelanta del mismo color.
+    const have = Number.isFinite(haveBal) ? autoPickFuture(c.woId, haveBal, c.color) : haveBal;
     setQty(String(Number.isFinite(have) ? Math.max(Math.min(movable, have), 0) : movable));
     setError(null);
   };
@@ -263,7 +273,7 @@ export default function UrgentChangeModal({
     setNewColor(c.color);
     const next = new Set([balKey(r)]);
     setPickedBal(next);
-    const have = (c.free ?? 0) + (Number(r.balance) || 0);
+    const have = autoPickFuture(c.woId, (c.free ?? 0) + (Number(r.balance) || 0), c.color);
     setQty(String(Math.max(Math.min(movable, Math.floor(have)), 0)));
     setError(null);
   };
@@ -276,10 +286,13 @@ export default function UrgentChangeModal({
   const baseFree = mode === "color"
     ? (pickedChoice ? pickedChoice.free : null)
     : (targetWo ? Math.max(targetOf(targetWo) - assignedFor(targetWo.id), 0) : null);
-  // Días futuros: sólo en cambio de estilo.
-  const futRows = mode === "style" && targetId != null ? futRowsOf(targetId) : [];
+  // Días futuros de la orden destino. En cambio de color sólo las casillas
+  // (y piezas) del color elegido.
+  const futColor = mode === "color" ? (pickedChoice ? pickedChoice.color : null) : undefined;
+  const futRows = balTargetId != null && futColor !== null ? futRowsOf(balTargetId, futColor) : [];
   const pickedFutRows = futRows.filter((r) => pickedFut.has(futKey(r)));
-  const pickedFutSum = pickedFutRows.reduce((t, r) => t + (Number(r.assigned) || 0), 0);
+  const pickedFutSum = pickedFutRows.reduce((t, r) => t + futQty(r, futColor), 0);
+  const futTargetNo = mode === "color" ? pickedChoice?.woNo : workOrders.find((w) => w.id === targetId)?.work_order_no;
   const available = baseFree == null ? null : Math.floor(baseFree + pickedSum + pickedFutSum);
   // Lo que de verdad se quita del plan futuro (el servidor toma sólo lo que falta).
   const futTake = Math.max(Math.min(pickedFutSum, Math.floor(Number(qty) || 0) - (baseFree || 0) - pickedSum), 0);
@@ -387,7 +400,7 @@ export default function UrgentChangeModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {colorChoices.map((c) => {
                       const on = pickedChoice && pickedChoice.woId === c.woId && pickedChoice.color === c.color;
-                      const none = c.free === 0 && !(c.bal > 0);
+                      const none = c.free === 0 && !(c.bal > 0) && !(c.fut > 0);
                       return (
                         <button key={`${c.woId}|${c.color}`} disabled={none} onClick={() => pickColorChoice(c)}
                           title={none ? "Sin piezas disponibles" : c.own ? "Misma orden" : `Orden ${c.woNo}${c.po ? ` · PO ${c.po}` : ""}`}
@@ -398,6 +411,7 @@ export default function UrgentChangeModal({
                           </div>
                           <div className={`text-[10px] truncate ${none ? "" : "text-gray-400"}`}>{c.own ? "Misma orden" : `${c.woNo}${c.po ? ` · PO ${c.po}` : ""}`}</div>
                           {c.bal > 0 && <div className="text-[11px] text-amber-700 font-medium">+{fmt(c.bal)} pzas de saldo</div>}
+                          {c.fut > 0 && <div className="text-[11px] text-sky-700 font-medium">{fmt(c.fut)} pzas en días futuros</div>}
                         </button>
                       );
                     })}
@@ -523,10 +537,13 @@ export default function UrgentChangeModal({
               </section>
             )}
 
-            {mode === "style" && futRows.length > 0 && (
+            {futRows.length > 0 && (
               <section>
-                <H hint={workOrders.find((w) => w.id === targetId)?.work_order_no}>Adelantar de días futuros</H>
+                <H hint={[futTargetNo, mode === "color" ? futColor : null].filter(Boolean).join(" · ")}>Adelantar de días futuros</H>
                 <p className="text-gray-500 mb-1.5">
+                  {mode === "color"
+                    ? `Sólo se adelantan piezas del color ${futColor}. `
+                    : ""}
                   Se quitan de esas casillas sólo las piezas que falten (de la más lejana a la más cercana); lo demás se queda donde está.
                 </p>
                 <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
@@ -539,8 +556,8 @@ export default function UrgentChangeModal({
                         <input type="checkbox" className="mt-0.5 accent-orange-600" checked={on} onChange={() => toggleFut(r)} />
                         <span className="flex-1 min-w-0">
                           <span className="flex items-baseline justify-between gap-2">
-                            <span className="text-gray-900 font-semibold">{d.slice(8)}/{d.slice(5, 7)} · Línea {r.line_no}{(r.colors || []).length ? ` · ${r.colors.join(", ")}` : ""}</span>
-                            <span className="text-sky-800 font-bold tabular-nums shrink-0">{fmt(r.assigned)} pzas</span>
+                            <span className="text-gray-900 font-semibold">{d.slice(8)}/{d.slice(5, 7)} · Línea {r.line_no}{mode === "color" ? ` · ${futColor}` : (r.colors || []).length ? ` · ${r.colors.join(", ")}` : ""}</span>
+                            <span className="text-sky-800 font-bold tabular-nums shrink-0">{fmt(futQty(r, futColor))} pzas</span>
                           </span>
                           <span className="block text-gray-400">planeadas{r.sent ? " · ya enviada a la línea" : ""}</span>
                         </span>

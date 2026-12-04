@@ -273,7 +273,9 @@ function AuditBoxes({ summary, onOpen, onAudit }) {
               const acc = b.accuracy != null ? Number(b.accuracy) : null;
               const tone = accTone(acc);
               const old = stale(b);
-              const click = b.audit_id ? () => onOpen(b.audit_id) : () => onAudit(b.id);
+              // Control interno opens only its own audits (audit_viewable === false for
+              // the others): a container audited by someone else starts a new audit.
+              const click = b.audit_id && b.audit_viewable !== false ? () => onOpen(b.audit_id) : () => onAudit(b.id);
               const Tag = click ? "button" : "div";
               return (
                 <Tag key={b.id} {...(click ? { onClick: click, type: "button" } : {})}
